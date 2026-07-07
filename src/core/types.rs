@@ -60,6 +60,9 @@ pub struct StackScannerCache {
     // Resolved C function names, keyed by (method, method id). Only names with a permanent
     // class path are cached.
     cfunc_names: HashMap<(MethodKey, usize), String>,
+    // Resolved class paths, keyed by method. Used on ruby 3.3+, where every method
+    // frame's name is prefixed with the owning class's path.
+    classpaths: HashMap<MethodKey, ClassPath>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,6 +111,16 @@ impl StackScannerCache {
     pub fn store_cfunc_name(&mut self, key: (MethodKey, usize), name: &str) {
         if self.cfunc_names.len() < Self::MAX_CFUNC_NAMES {
             self.cfunc_names.insert(key, name.to_string());
+        }
+    }
+
+    pub fn classpath(&self, key: &MethodKey) -> Option<ClassPath> {
+        self.classpaths.get(key).cloned()
+    }
+
+    pub fn store_classpath(&mut self, key: MethodKey, classpath: &ClassPath) {
+        if classpath.permanent && self.classpaths.len() < Self::MAX_CFUNC_NAMES {
+            self.classpaths.insert(key, classpath.clone());
         }
     }
 }
