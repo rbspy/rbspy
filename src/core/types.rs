@@ -35,12 +35,42 @@ pub struct StackTrace {
     pub on_cpu: Option<bool>,
 }
 
-pub type StackTraceFn =
-    fn(usize, usize, Option<usize>, &Process, Pid, bool) -> Result<Option<StackTrace>>;
+pub type StackTraceFn = fn(
+    usize,
+    usize,
+    Option<usize>,
+    &Process,
+    Pid,
+    bool,
+    &mut StackScannerCache,
+) -> Result<Option<StackTrace>>;
 
 pub type IsMaybeThreadFn = fn(usize, usize, &Process, &[proc_maps::MapRange]) -> bool;
 
-pub type GetExecutionContextFn = fn(usize, usize, &Process) -> Result<usize>;
+pub type GetExecutionContextFn =
+    fn(usize, usize, &Process, &mut StackScannerCache) -> Result<usize>;
+
+#[derive(Debug, Default)]
+pub struct StackScannerCache {
+    // Address of the word inside the main ractor struct that holds the pointer to the current
+    // execution context (ruby 3+). The word's address is stable, but the pointer stored in it
+    // changes as the target switches threads, so it must be re-read on every sample.
+    ec_pointer_slot: Option<usize>,
+}
+
+impl StackScannerCache {
+    pub fn ec_pointer_slot(&self) -> Option<usize> {
+        self.ec_pointer_slot
+    }
+
+    pub fn set_ec_pointer_slot(&mut self, slot: usize) {
+        self.ec_pointer_slot = Some(slot);
+    }
+
+    pub fn clear_ec_pointer_slot(&mut self) {
+        self.ec_pointer_slot = None;
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum MemoryCopyError {

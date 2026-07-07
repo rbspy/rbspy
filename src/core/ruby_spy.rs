@@ -4,7 +4,7 @@ use anyhow::{Context, Error, Result};
 use spytools::ProcessInfo;
 
 use crate::core::process::{Pid, Process, ProcessRetry};
-use crate::core::types::{MemoryCopyError, StackTrace};
+use crate::core::types::{MemoryCopyError, StackScannerCache, StackTrace};
 
 use super::address_finder::RubyVM;
 
@@ -12,6 +12,7 @@ pub struct RubySpy {
     process: Process,
     vm: super::address_finder::RubyVM,
     on_cpu_only: bool,
+    cache: StackScannerCache,
 }
 
 impl RubySpy {
@@ -38,6 +39,7 @@ impl RubySpy {
             process,
             vm,
             on_cpu_only,
+            cache: StackScannerCache::default(),
         })
     }
 
@@ -116,7 +118,7 @@ impl RubySpy {
         }
     }
 
-    fn get_trace_from_current_thread(&self, lock_process: bool) -> Result<Option<StackTrace>> {
+    fn get_trace_from_current_thread(&mut self, lock_process: bool) -> Result<Option<StackTrace>> {
         let _lock;
         if lock_process {
             _lock = self
@@ -132,6 +134,7 @@ impl RubySpy {
             &self.process,
             self.process.pid,
             self.on_cpu_only,
+            &mut self.cache,
         )
     }
 
