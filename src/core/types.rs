@@ -1,5 +1,6 @@
 /// Core types used throughout rbspy: StackFrame and StackTrace
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
 use std::time::SystemTime;
 
@@ -56,9 +57,38 @@ pub struct StackScannerCache {
     // execution context (ruby 3+). The word's address is stable, but the pointer stored in it
     // changes as the target switches threads, so it must be re-read on every sample.
     ec_pointer_slot: Option<usize>,
+    // Resolved C function names, keyed by (method, method id). Only names with a permanent
+    // class path are cached.
+    cfunc_names: HashMap<(MethodKey, usize), String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MethodKey {
+    pub entry: usize,
+    pub definition: usize,
+    pub defined_class: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassPath {
+    pub name: String,
+    pub singleton: bool,
+    pub permanent: bool,
+}
+
+impl ClassPath {
+    pub fn unqualified() -> Self {
+        Self {
+            name: String::new(),
+            singleton: false,
+            permanent: true,
+        }
+    }
 }
 
 impl StackScannerCache {
+    const MAX_CFUNC_NAMES: usize = 100_000;
+
     pub fn ec_pointer_slot(&self) -> Option<usize> {
         self.ec_pointer_slot
     }
@@ -69,6 +99,16 @@ impl StackScannerCache {
 
     pub fn clear_ec_pointer_slot(&mut self) {
         self.ec_pointer_slot = None;
+    }
+
+    pub fn cfunc_name(&self, key: &(MethodKey, usize)) -> Option<String> {
+        self.cfunc_names.get(key).cloned()
+    }
+
+    pub fn store_cfunc_name(&mut self, key: (MethodKey, usize), name: &str) {
+        if self.cfunc_names.len() < Self::MAX_CFUNC_NAMES {
+            self.cfunc_names.insert(key, name.to_string());
+        }
     }
 }
 

@@ -719,7 +719,7 @@ macro_rules! get_stack_trace(
                 } else {
                     let mut frame = StackFrame::unknown_c_function();
                     if let Some(global_symbols_addr) = ruby_global_symbols_address_location {
-                        match get_cfunc_name(cfp, global_symbols_addr, source, pid) {
+                        match get_cfunc_name(cfp, global_symbols_addr, source, pid, cache) {
                             Ok(name) => {
                                 frame = StackFrame{
                                     name: format!("{} [c function]", name),
@@ -1199,11 +1199,13 @@ macro_rules! get_stack_frame_2_5_0(
 
 macro_rules! get_classpath_unsupported(
     () => (
+        use crate::core::types::{ClassPath, MethodKey};
+
         fn get_classpath<T>(
             _cme: usize,
             _source: &T,
-        ) -> Result<(String, bool)> where T: ProcessMemory {
-            return Err(format_err!("classpath resolution is not supported for this version of Ruby").into());
+        ) -> Result<ClassPath> where T: ProcessMemory {
+            Ok(ClassPath::unqualified())
         }
     )
 );
@@ -1273,6 +1275,8 @@ macro_rules! rb_class_real_4_0_0(
 
 macro_rules! get_classpath(
     () => (
+        use crate::core::types::{ClassPath, MethodKey};
+
         // https://github.com/ruby/ruby/blob/v3_3_0/variable.c#L260
         fn rb_tmp_class_path<T>(
             klass: usize,
@@ -1316,12 +1320,17 @@ macro_rules! get_classpath(
         // early if it is a valid string is also moved here
         fn rb_class_path<T>(
             klass: usize,
+            singleton: bool,
             source: &T,
-        ) -> Result<String> where T: ProcessMemory {
+        ) -> Result<ClassPath> where T: ProcessMemory {
 
             let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
             if ext.classext.classpath != 0 {
-                return get_ruby_string(ext.classext.classpath as usize, source);
+                return Ok(ClassPath {
+                    name: get_ruby_string(ext.classext.classpath as usize, source)?,
+                    singleton,
+                    permanent: ext.classext.permanent_classpath(),
+                });
             };
 
             let path = rb_tmp_class_path(klass, source)?;
@@ -1340,14 +1349,14 @@ macro_rules! get_classpath(
                 }
             };
 
-            return Ok(path_fallback)
+            Ok(ClassPath { name: path_fallback, singleton, permanent: false })
         }
 
         // Tries to copy https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1772
         fn get_classpath<T>(
             cme: usize,
             source: &T,
-        ) -> Result<(String, bool)> where T: ProcessMemory {
+        ) -> Result<ClassPath> where T: ProcessMemory {
             //https://github.com/ruby/ruby/blob/c149708018135595b2c19c5f74baf9475674f394/include/ruby/internal/value_type.h#L114¬
             const RUBY_T_CLASS: usize = 0x2;
             // https://github.com/ruby/ruby/blob/c149708018135595b2c19c5f74baf9475674f394/include/ruby/internal/value_type.h#L115C5-L115C74¬
@@ -1371,7 +1380,7 @@ macro_rules! get_classpath(
             // https://github.com/ruby/ruby/blob/v3_4_0/vm_backtrace.c#L1891
             let mut klass = imemo.defined_class;
             if klass == RUBY_QNIL {
-                return Ok(("".to_string(), false))
+                return Ok(ClassPath::unqualified())
             }
             let rbasic: RBasic = source.copy_struct(klass).with_context(|| format!("couldn't copy RBasic at {:#x}", klass))?;
 
@@ -1402,7 +1411,11 @@ macro_rules! get_classpath(
                                 klass = rb_class_real(rbasic.klass, source)?;
                                 let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
                                 let class_path = get_ruby_string(ext.classext.classpath as usize, source)?;
-                                return Ok((format!("#<{}:{:#08x}>", class_path, klass), singleton));
+                                return Ok(ClassPath {
+                                    name: format!("#<{}:{:#08x}>", class_path, klass),
+                                    singleton,
+                                    permanent: ext.classext.permanent_classpath(),
+                                });
                             } else {
                                 log::debug!("TODO: Immediate object case is unhandled!");
                             }
@@ -1415,8 +1428,7 @@ macro_rules! get_classpath(
                 return Err(anyhow::anyhow!("klass was empty"));
             }
 
-            let class_path = rb_class_path(klass, source)?;
-            Ok((class_path, singleton))
+            rb_class_path(klass, singleton, source)
         }
 
         // https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1841
@@ -1463,8 +1475,7 @@ macro_rules! get_stack_frame_3_3_0(
             source: &T,
         ) -> Result<StackFrame> where T: ProcessMemory {
             let cme = locate_method_entry(&cfp.ep, source)?;
-            let mut class_path = "".to_string();
-            let mut singleton = false;
+            let mut class_path = ClassPath::unqualified();
             let iseq = if cme != 0 {
                 let imemo: rb_method_entry_struct = source.copy_struct(cme).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", cme))?;
                 let method_type = source.copy(imemo.def as usize, 1).with_context(|| format!("couldn't copy method definition type at {:#x}", imemo.def as usize))?;
@@ -1472,7 +1483,7 @@ macro_rules! get_stack_frame_3_3_0(
                 let method_type = method_type[0] & 0xf;
                 // https://github.com/ruby/ruby/blob/v3_3_0/method.h#L110
                 if method_type == 0 {
-                    (class_path, singleton) = get_classpath(cme, source)?;
+                    class_path = get_classpath(cme, source)?;
                     let method_def: rb_method_definition_struct = source.copy_struct(imemo.def as usize).with_context(|| format!("couldn't copy rb_method_definition_struct at {:#x}", imemo.def as usize))?;
                     let iseq: rb_iseq_struct = unsafe {
                         source.copy_struct(method_def.body.iseq.iseqptr as usize).context("")?
@@ -1519,7 +1530,7 @@ macro_rules! get_stack_frame_3_3_0(
 
             let label = get_ruby_string(body.location.label as usize, source)?;
             let base_label = get_ruby_string(body.location.base_label as usize, source)?;
-            let full_label = profile_frame_full_label(&class_path, &label, &base_label, &method_name, singleton);
+            let full_label = profile_frame_full_label(&class_path.name, &label, &base_label, &method_name, class_path.singleton);
 
             Ok(StackFrame{
                 name: full_label,
@@ -1761,7 +1772,7 @@ macro_rules! get_cfunc_name_unsupported(
             Ok(false)
         }
 
-        fn get_cfunc_name<T: ProcessMemory>(_cfp: &rb_control_frame_t, _global_symbols_address: usize, _source: &T, _pid: Pid) -> Result<String> {
+        fn get_cfunc_name<T: ProcessMemory>(_cfp: &rb_control_frame_t, _global_symbols_address: usize, _source: &T, _pid: Pid, _cache: &mut crate::core::types::StackScannerCache) -> Result<String> {
             return Err(format_err!("C function resolution is not supported for this version of Ruby").into());
         }
     )
@@ -1849,12 +1860,12 @@ macro_rules! get_cfunc_name(
             cfp: &rb_control_frame_t,
             global_symbols_address: usize,
             source: &T,
-            _pid: Pid
+            _pid: Pid,
+            cache: &mut crate::core::types::StackScannerCache,
         ) -> Result<String> {
             const IMEMO_MASK: usize = 0x0f;
 
             let cme = locate_method_entry(&cfp.ep, source)?;
-            let (class_path, singleton) = get_classpath(cme, source).unwrap_or(("".to_string(), false));
 
             let imemo: rb_method_entry_struct = source.copy_struct(cme).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", cme))?;
             if imemo.def.is_null() {
@@ -1865,6 +1876,19 @@ macro_rules! get_cfunc_name(
             let ttype = ((imemo.flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK) as usize;
             if ttype != imemo_type_imemo_ment as usize {
                 return Err(format_err!("Not a method entry").into());
+            }
+
+            let def: rb_method_definition_struct = source.copy_struct(imemo.def as usize).with_context(|| format!("couldn't copy rb_method_definition_struct at {:#x}", imemo.def as usize))?;
+            let method_id = def.original_id as usize;
+
+            let method = MethodKey {
+                entry: cme,
+                definition: imemo.def as usize,
+                defined_class: imemo.defined_class as usize,
+            };
+            let cache_key = (method, method_id);
+            if let Some(name) = cache.cfunc_name(&cache_key) {
+                return Ok(name);
             }
 
             #[allow(non_camel_case_types)]
@@ -1882,8 +1906,6 @@ macro_rules! get_cfunc_name(
             }
 
             let global_symbols: rb_symbols_t = source.copy_struct(global_symbols_address as usize).with_context(|| format!("couldn't copy rb_symbols_t at {:#x}", global_symbols_address as usize))?;
-            let def: rb_method_definition_struct = source.copy_struct(imemo.def as usize).with_context(|| format!("couldn't copy rb_method_definition_struct at {:#x}", imemo.def as usize))?;
-            let method_id = def.original_id as usize;
 
             // rb_id_to_serial
             let mut serial = method_id;
@@ -1929,7 +1951,14 @@ macro_rules! get_cfunc_name(
             let rstring_remote_ptr = (array_ptr as usize) + offset * std::mem::size_of::<usize>();
             let rstring_ptr: usize = source.copy_struct(rstring_remote_ptr as usize).with_context(|| format!("couldn't copy RString pointer at {:#x}", rstring_remote_ptr as usize))?;
             let method_name = get_ruby_string(rstring_ptr as usize, source)?;
-            Ok(qualified_method_name(&class_path, &method_name, singleton))
+            let Ok(class_path) = get_classpath(cme, source) else {
+                return Ok(method_name);
+            };
+            let qualified_name = qualified_method_name(&class_path.name, &method_name, class_path.singleton);
+            if class_path.permanent {
+                cache.store_cfunc_name(cache_key, &qualified_name);
+            }
+            Ok(qualified_name)
         }
     )
 );
@@ -4557,6 +4586,121 @@ mod tests {
             real_complex_trace_with_classes_3_4_5(),
             stack_trace.unwrap().trace
         );
+    }
+
+    fn sample_complex_3_4_5(
+        source: &impl crate::core::process::ProcessMemory,
+        cache: &mut crate::core::types::StackScannerCache,
+    ) -> Vec<StackFrame> {
+        ruby_version::ruby_3_4_5::get_stack_trace(
+            0,
+            0x7f271feb5390,
+            Some(0x7f271fea3dc0),
+            source,
+            0,
+            false,
+            cache,
+        )
+        .unwrap()
+        .unwrap()
+        .trace
+    }
+
+    struct FilteredDump<'a, F>(&'a CoreDump, F);
+
+    impl<F> crate::core::process::ProcessMemory for FilteredDump<'_, F>
+    where
+        F: Fn(&mut [u8]) -> Result<(), remoteprocess::Error>,
+    {
+        fn read(&self, addr: usize, buf: &mut [u8]) -> Result<(), remoteprocess::Error> {
+            self.0.read(addr, buf)?;
+            (self.1)(buf)
+        }
+    }
+
+    #[test]
+    fn test_cache_refreshes_temporary_class_names() {
+        use bindings::ruby_3_4_5::RClass_and_rb_classext_t;
+        use std::mem::{offset_of, size_of};
+
+        let source = coredump_complex_3_4_5();
+        let mut cache = Default::default();
+        let temporary = FilteredDump(&source, |buf: &mut [u8]| {
+            if buf.len() == size_of::<RClass_and_rb_classext_t>() {
+                buf[offset_of!(RClass_and_rb_classext_t, classext._bitfield_1)] &= !1;
+            } else if buf == b"Kernel" || buf == b"ClassA" {
+                buf.copy_from_slice(b"temp_a");
+            }
+            Ok(())
+        });
+        let first = sample_complex_3_4_5(&temporary, &mut cache);
+        assert_eq!(first[0].name, "temp_a#sleep [c function]");
+        assert_eq!(first[3].name, "temp_a#hello");
+        let second = sample_complex_3_4_5(&source, &mut cache);
+        assert_eq!(second[0].name, "Kernel#sleep [c function]");
+        assert_eq!(second[3].name, "ClassA#hello");
+    }
+
+    #[test]
+    fn test_cfunc_cache_retries_failed_classpath() {
+        let source = coredump_complex_3_4_5();
+        let mut cache = Default::default();
+        let missing_class = FilteredDump(&source, |buf: &mut [u8]| {
+            if buf == b"Kernel" {
+                return Err(remoteprocess::Error::Other("unreadable class name".into()));
+            }
+            Ok(())
+        });
+        let first = sample_complex_3_4_5(&missing_class, &mut cache);
+        assert_eq!(first[0].name, "sleep [c function]");
+        let second = sample_complex_3_4_5(&source, &mut cache);
+        assert_eq!(second[0].name, "Kernel#sleep [c function]");
+    }
+
+    #[rstest]
+    #[case::c_function(0, "Kernel#sleep [c function]")]
+    fn test_caches_detect_recycled_method(#[case] i: usize, #[case] expected_name: &str) {
+        use bindings::ruby_3_4_5::rb_method_entry_struct;
+        use std::mem::{offset_of, size_of};
+
+        const WORD: usize = size_of::<usize>();
+        let defined_class = |buf: &[u8]| -> Option<usize> {
+            let word = |i: usize| usize::from_ne_bytes(buf[i..i + WORD].try_into().unwrap());
+            (buf.len() == size_of::<rb_method_entry_struct>() && word(0) & 0xf01f == 0x601a)
+                .then(|| word(offset_of!(rb_method_entry_struct, defined_class)))
+        };
+
+        let source = coredump_complex_3_4_5();
+        let classes = std::cell::RefCell::new(Vec::new());
+        let recorder = FilteredDump(&source, |buf: &mut [u8]| {
+            if let Some(class) = defined_class(buf) {
+                if !classes.borrow().contains(&class) {
+                    classes.borrow_mut().push(class);
+                }
+            }
+            Ok(())
+        });
+        let expected = sample_complex_3_4_5(&recorder, &mut Default::default());
+        assert_eq!(expected[i].name, expected_name);
+
+        let classes = classes.into_inner();
+        let old_methods = FilteredDump(&source, |buf: &mut [u8]| {
+            if let Some(class) = defined_class(buf) {
+                let other = if class == classes[0] {
+                    classes[1]
+                } else {
+                    classes[0]
+                };
+                let offset = offset_of!(rb_method_entry_struct, defined_class);
+                buf[offset..offset + WORD].copy_from_slice(&other.to_ne_bytes());
+            }
+            Ok(())
+        });
+        let mut cache = Default::default();
+        let first = sample_complex_3_4_5(&old_methods, &mut cache);
+        assert_ne!(first[i].name, expected_name);
+        let second = sample_complex_3_4_5(&source, &mut cache);
+        assert_eq!(second[i], expected[i]);
     }
 
     #[test]
