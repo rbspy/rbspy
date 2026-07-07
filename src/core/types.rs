@@ -63,9 +63,12 @@ pub struct StackScannerCache {
     // Resolved class paths, keyed by method. Used on ruby 3.3+, where every method
     // frame's name is prefixed with the owning class's path.
     classpaths: HashMap<MethodKey, ClassPath>,
+    // Fully resolved frame details, keyed by (iseq address, method). On a cache hit only the
+    // line number has to be re-resolved.
+    frames: HashMap<(usize, MethodKey), CachedFrameInfo>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MethodKey {
     pub entry: usize,
     pub definition: usize,
@@ -89,8 +92,26 @@ impl ClassPath {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CachedFrameInfo {
+    pub name: String,
+    pub relative_path: String,
+    pub absolute_path: Option<String>,
+    pub body_ptr: usize,
+    pub fingerprint: IseqFingerprint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IseqFingerprint {
+    pub label_ptr: usize,
+    pub pathobj_ptr: usize,
+    pub iseq_size: u32,
+    // Start line, start column, end line, end column
+    pub code_range: [i32; 4],
+}
+
 impl StackScannerCache {
-    const MAX_CFUNC_NAMES: usize = 100_000;
+    const MAX_ENTRIES_PER_CACHE: usize = 100_000;
 
     pub fn ec_pointer_slot(&self) -> Option<usize> {
         self.ec_pointer_slot
@@ -109,7 +130,7 @@ impl StackScannerCache {
     }
 
     pub fn store_cfunc_name(&mut self, key: (MethodKey, usize), name: &str) {
-        if self.cfunc_names.len() < Self::MAX_CFUNC_NAMES {
+        if self.cfunc_names.len() < Self::MAX_ENTRIES_PER_CACHE {
             self.cfunc_names.insert(key, name.to_string());
         }
     }
@@ -119,8 +140,18 @@ impl StackScannerCache {
     }
 
     pub fn store_classpath(&mut self, key: MethodKey, classpath: &ClassPath) {
-        if classpath.permanent && self.classpaths.len() < Self::MAX_CFUNC_NAMES {
+        if classpath.permanent && self.classpaths.len() < Self::MAX_ENTRIES_PER_CACHE {
             self.classpaths.insert(key, classpath.clone());
+        }
+    }
+
+    pub fn frame(&self, key: &(usize, MethodKey)) -> Option<CachedFrameInfo> {
+        self.frames.get(key).cloned()
+    }
+
+    pub fn store_frame(&mut self, key: (usize, MethodKey), info: CachedFrameInfo) {
+        if self.frames.len() < Self::MAX_ENTRIES_PER_CACHE {
+            self.frames.insert(key, info);
         }
     }
 }
