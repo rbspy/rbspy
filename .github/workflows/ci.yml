@@ -217,7 +217,7 @@ jobs:
           test -n "$(ls fbsd-tests)"
 
       - name: Launch Firecracker VM
-        uses: acj/freebsd-firecracker-action@v0.13.1
+        uses: acj/freebsd-firecracker-action@v0.13.2
         with:
           verbose: false
           pre-run: |
