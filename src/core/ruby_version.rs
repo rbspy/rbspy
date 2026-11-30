@@ -2065,7 +2065,7 @@ ruby_version_v4_0_x!(ruby_4_0_8);
 ruby_version_v4_0_x!(ruby_4_0_9);
 ruby_version_v4_0_x!(ruby_4_0_10);
 
-#[cfg(all(test, not(debug_assertions), target_pointer_width = "64"))]
+#[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use rbspy_testdata::*;
     use rstest::rstest;
