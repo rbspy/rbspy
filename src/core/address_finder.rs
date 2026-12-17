@@ -78,7 +78,7 @@ pub fn inspect_ruby_process(
         current thread address: {:#x?}\n\
         VM address: {:#x?}\n\
         global symbols address: {:#x?}\n",
-        version, &current_thread_address, &ruby_vm_address, global_symbols_address
+        version, current_thread_address, ruby_vm_address, global_symbols_address
     );
 
     info!("Ruby VM addresses: {}", addresses_status);

@@ -78,7 +78,7 @@ pub fn generate_ruby_bindings(
 
 /// Downloads the ruby source code, configures it, and builds the headers we need
 fn prepare_ruby_source(path: &Path, version_tag: &str) -> Result<()> {
-    if std::fs::create_dir(&path).is_ok() {
+    if std::fs::create_dir(path).is_ok() {
         if Command::new("git")
             .arg("--version")
             .stdout(Stdio::null())
@@ -180,7 +180,7 @@ fn prepare_ruby_headers(
 
     if version >= semver::Version::new(3, 3, 0) {
         copy_dir_recursive(ruby_source_path.join("prism"), path.join("prism"))?;
-        std::fs::File::create(&path.join("prism_compile.h"))?;
+        std::fs::File::create(path.join("prism_compile.h"))?;
     }
 
     let config_path = find_file(ruby_source_path.join(".ext"), &PathBuf::from("config.h"))?;
@@ -188,7 +188,7 @@ fn prepare_ruby_headers(
     std::fs::create_dir(path.join("ruby"))?;
     std::fs::copy(config_path, path.join("ruby").join("config.h"))?;
 
-    let exclude_headers = vec!["prism_compile.h"];
+    let exclude_headers = ["prism_compile.h"];
     for entry in std::fs::read_dir(ruby_source_path)? {
         let entry = entry?;
         let ty = entry.file_type()?;
@@ -225,7 +225,7 @@ fn prepare_ruby_headers(
     }
     writeln!(wrapper, "#include \"{}/iseq.h\"", path.to_string_lossy())?;
 
-    return Ok(wrapper_path);
+    Ok(wrapper_path)
 }
 
 /// Adjust generated bindings for cross-platform compilation and process-memory reads.
@@ -256,6 +256,38 @@ fn postprocess_bindings(path: &Path) -> Result<()> {
         path,
     )?;
 
+    Ok(())
+}
+
+// Helper functions
+
+fn find_file(haystack: impl AsRef<Path>, needle: &Path) -> Result<PathBuf> {
+    for entry in std::fs::read_dir(haystack)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        log::debug!("find_file: considering {}", entry.path().to_string_lossy());
+        if ty.is_dir() {
+            return find_file(entry.path(), needle);
+        } else if ty.is_file() && entry.file_name() == needle {
+            return Ok(entry.path());
+        }
+    }
+
+    Err(anyhow!("couldn't locate file"))
+}
+
+// https://stackoverflow.com/a/65192210
+fn copy_dir_recursive(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
+    std::fs::create_dir_all(&dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_dir_recursive(entry.path(), dst.as_ref().join(entry.file_name()))?;
+        } else {
+            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
+        }
+    }
     Ok(())
 }
 
@@ -318,36 +350,4 @@ impl Example {
         assert_eq!(std::fs::read_to_string(&path)?, expected);
         Ok(())
     }
-}
-
-// Helper functions
-
-fn find_file(haystack: impl AsRef<Path>, needle: &Path) -> Result<PathBuf> {
-    for entry in std::fs::read_dir(haystack)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        log::debug!("find_file: considering {}", entry.path().to_string_lossy());
-        if ty.is_dir() {
-            return find_file(entry.path(), needle);
-        } else if ty.is_file() && entry.file_name() == needle {
-            return Ok(entry.path());
-        }
-    }
-
-    Err(anyhow!("couldn't locate file"))
-}
-
-// https://stackoverflow.com/a/65192210
-fn copy_dir_recursive(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
-    std::fs::create_dir_all(&dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_recursive(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        }
-    }
-    Ok(())
 }

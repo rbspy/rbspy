@@ -12,7 +12,7 @@ fn main() {
 
 fn try_main() -> Result<()> {
     let task = env::args().nth(1);
-    match task.as_ref().map(|it| it.as_str()) {
+    match task.as_deref() {
         Some("bindgen") => {
             if let Some(version_tag) = env::args().nth(2) {
                 bindgen::generate_ruby_bindings(

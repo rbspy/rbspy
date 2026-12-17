@@ -685,7 +685,7 @@ macro_rules! get_stack_trace(
                 // a C function instead of an error.
                 return Ok(Some(StackTrace {
                     pid: Some(pid),
-                    trace: vec!(StackFrame::unknown_c_function()),
+                    trace: vec![StackFrame::unknown_c_function()],
                     thread_id,
                     time: Some(SystemTime::now()),
                     on_cpu: on_cpu_state,

@@ -17,7 +17,7 @@ impl ProcessRetry for remoteprocess::Process {
                 Ok(p) => return Ok(p),
                 Err(e) => {
                     if retries == 0 {
-                        return Err(e)?;
+                        return Err(e.into());
                     }
                     std::thread::sleep(retry_interval);
                     retries -= 1;

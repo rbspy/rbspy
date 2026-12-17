@@ -139,16 +139,11 @@ impl RubySpy {
     }
 
     fn is_on_cpu(&self) -> Result<bool> {
-        if self
+        Ok(self
             .process
             .threads()?
             .iter()
-            .any(|thread| thread.active().unwrap_or(false))
-        {
-            return Ok(true);
-        }
-
-        Ok(false)
+            .any(|thread| thread.active().unwrap_or(false)))
     }
 
     pub fn inspect(&self) -> &RubyVM {

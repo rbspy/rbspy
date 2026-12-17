@@ -3,6 +3,7 @@
 #![allow(non_snake_case)]
 #![allow(non_upper_case_globals)]
 #![allow(unnecessary_transmutes)]
+#![allow(clippy::all)]
 pub mod ruby_1_9_1_0;
 pub mod ruby_1_9_2_0;
 pub mod ruby_1_9_3_0;

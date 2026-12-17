@@ -120,7 +120,7 @@ impl Recorder {
             } else {
                 let mut out_file = File::create(out_path).context(format!(
                     "Failed to create output file {}",
-                    &out_path.display()
+                    out_path.display()
                 ))?;
                 out.complete(&mut out_file)?;
             }
