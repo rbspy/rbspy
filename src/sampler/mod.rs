@@ -181,7 +181,7 @@ fn sample(
 ) -> Result<(), Error> {
     let mut process =
         crate::core::ruby_spy::RubySpy::retry_new(pid, 50, force_version, on_cpu_only)
-            .context("new spy")?;
+            .context(format!("attaching to Ruby process {pid}"))?;
 
     let mut total = 0;
     let mut errors = 0;
