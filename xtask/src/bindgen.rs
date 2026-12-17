@@ -262,18 +262,31 @@ fn postprocess_bindings(path: &Path) -> Result<()> {
 // Helper functions
 
 fn find_file(haystack: impl AsRef<Path>, needle: &Path) -> Result<PathBuf> {
-    for entry in std::fs::read_dir(haystack)? {
+    let haystack = haystack.as_ref();
+    find_file_in(haystack, needle)?.ok_or_else(|| {
+        anyhow!(
+            "couldn't locate {} under {}",
+            needle.display(),
+            haystack.display()
+        )
+    })
+}
+
+fn find_file_in(dir: &Path, needle: &Path) -> std::io::Result<Option<PathBuf>> {
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let ty = entry.file_type()?;
         log::debug!("find_file: considering {}", entry.path().to_string_lossy());
         if ty.is_dir() {
-            return find_file(entry.path(), needle);
+            if let Some(found) = find_file_in(&entry.path(), needle)? {
+                return Ok(Some(found));
+            }
         } else if ty.is_file() && entry.file_name() == needle {
-            return Ok(entry.path());
+            return Ok(Some(entry.path()));
         }
     }
 
-    Err(anyhow!("couldn't locate file"))
+    Ok(None)
 }
 
 // https://stackoverflow.com/a/65192210
@@ -293,7 +306,8 @@ fn copy_dir_recursive(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::
 
 #[cfg(test)]
 mod tests {
-    use super::postprocess_bindings;
+    use super::{find_file, postprocess_bindings};
+    use std::path::Path;
 
     #[test]
     fn postprocess_bool_fields_accepts_horizontal_whitespace() -> anyhow::Result<()> {
@@ -348,6 +362,29 @@ impl Example {
 
         postprocess_bindings(&path)?;
         assert_eq!(std::fs::read_to_string(&path)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn find_file_searches_past_directories_without_a_match() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        for name in ["a", "b", "c", "d"] {
+            std::fs::create_dir_all(directory.path().join(name).join("empty"))?;
+        }
+        let nested = directory.path().join("x86_64-linux").join("ruby");
+        std::fs::create_dir_all(&nested)?;
+        std::fs::write(nested.join("config.h"), "")?;
+
+        let found = find_file(directory.path(), Path::new("config.h"))?;
+        assert_eq!(found, nested.join("config.h"));
+        Ok(())
+    }
+
+    #[test]
+    fn find_file_errors_when_missing() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        std::fs::create_dir_all(directory.path().join("a").join("b"))?;
+        assert!(find_file(directory.path(), Path::new("config.h")).is_err());
         Ok(())
     }
 }
