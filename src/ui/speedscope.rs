@@ -97,12 +97,9 @@ enum ValueUnit {
 
 impl SpeedscopeFile {
     pub fn new(
-        samples: HashMap<Option<Pid>, Vec<Vec<usize>>>,
+        processes: &HashMap<Option<Pid>, ProcessSamples>,
         frames: Vec<Frame>,
-        weights: Vec<f64>,
     ) -> SpeedscopeFile {
-        let end_value = samples.len();
-
         SpeedscopeFile {
             // This is always the same
             schema: "https://www.speedscope.app/file-format-schema.json".to_string(),
@@ -113,9 +110,9 @@ impl SpeedscopeFile {
 
             exporter: Some(format!("rbspy@{}", env!("CARGO_PKG_VERSION"))),
 
-            profiles: samples
+            profiles: processes
                 .iter()
-                .map(|(option_pid, samples)| Profile {
+                .map(|(option_pid, process)| Profile {
                     profile_type: ProfileType::Sampled,
 
                     name: option_pid.map_or("rbspy profile".to_string(), |pid| {
@@ -125,10 +122,10 @@ impl SpeedscopeFile {
                     unit: ValueUnit::Seconds,
 
                     start_value: 0.0,
-                    end_value: end_value as f64,
+                    end_value: process.weights.iter().sum(),
 
-                    samples: samples.clone(),
-                    weights: weights.clone(),
+                    samples: process.samples.clone(),
+                    weights: process.weights.clone(),
                 })
                 .collect(),
 
@@ -149,12 +146,17 @@ impl Frame {
 }
 
 #[derive(Default)]
-pub struct Stats {
-    samples: HashMap<Option<Pid>, Vec<Vec<usize>>>,
-    frames: Vec<Frame>,
-    frame_to_index: HashMap<StackFrame, usize>,
+struct ProcessSamples {
+    samples: Vec<Vec<usize>>,
     weights: Vec<f64>,
     prev_time: Option<SystemTime>,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    processes: HashMap<Option<Pid>, ProcessSamples>,
+    frames: Vec<Frame>,
+    frame_to_index: HashMap<StackFrame, usize>,
 }
 
 impl Stats {
@@ -177,35 +179,68 @@ impl Stats {
             .collect();
         frame_indices.reverse();
 
-        self.samples
-            .entry(stack.pid)
-            .or_default()
-            .push(frame_indices);
-
-        if let Some(time) = stack.time {
-            if let Some(prev_time) = self.prev_time {
-                let delta = time.duration_since(prev_time)?;
-                self.weights.push(delta.as_secs_f64());
-            } else {
-                // drop first sample, since we have no delta to compare against
-                self.weights.push(0.0);
-            }
-            self.prev_time = stack.time;
-        } else {
-            // support for import from old profiles that have no timestamps
-            self.weights.push(1.0);
+        let process = self.processes.entry(stack.pid).or_default();
+        let weight = match (stack.time, process.prev_time) {
+            (Some(time), Some(prev)) => time.duration_since(prev)?.as_secs_f64(),
+            // The first timestamp in this process has no preceding interval.
+            (Some(_), None) => 0.0,
+            // Old profiles without timestamps use one unit per sample.
+            (None, _) => 1.0,
+        };
+        if stack.time.is_some() {
+            process.prev_time = stack.time;
         }
+        process.samples.push(frame_indices);
+        process.weights.push(weight);
 
         Ok(())
     }
 
     pub fn write(&self, mut w: &mut dyn Write) -> Result<()> {
-        let json = serde_json::to_string(&SpeedscopeFile::new(
-            self.samples.clone(),
-            self.frames.clone(),
-            self.weights.clone(),
-        ))?;
+        let json =
+            serde_json::to_string(&SpeedscopeFile::new(&self.processes, self.frames.clone()))?;
         writeln!(&mut w, "{}", json)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn weights_follow_samples_within_each_process() -> Result<()> {
+        let mut stats = Stats::new();
+        for (pid, seconds) in [
+            (Some(1), Some(1)),
+            (Some(2), Some(2)),
+            (Some(1), Some(4)),
+            (Some(1), Some(5)),
+            (Some(2), Some(7)),
+            (None, None),
+        ] {
+            let mut stack = StackTrace::new_empty();
+            stack.pid = pid;
+            stack.time = seconds.map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+            stats.record(&stack)?;
+        }
+
+        let mut output = Vec::new();
+        stats.write(&mut output)?;
+        let file: SpeedscopeFile = serde_json::from_slice(&output)?;
+        assert_eq!(file.profiles.len(), 3);
+        for profile in file.profiles {
+            assert_eq!(profile.samples.len(), profile.weights.len());
+            let expected = match profile.name.as_str() {
+                "rbspy profile - pid 1" => vec![0.0, 3.0, 1.0],
+                "rbspy profile - pid 2" => vec![0.0, 5.0],
+                "rbspy profile" => vec![1.0],
+                _ => panic!("unexpected profile {}", profile.name),
+            };
+            assert_eq!(profile.weights, expected);
+            assert_eq!(profile.end_value, expected.iter().sum::<f64>());
+        }
         Ok(())
     }
 }
