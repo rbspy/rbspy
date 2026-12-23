@@ -101,6 +101,9 @@ pub struct CachedFrameInfo {
     pub fingerprint: IseqFingerprint,
 }
 
+/// Distinguishes an iseq from an earlier one that lived at the same address. Ruby often recycles
+/// an iseq's body and path object along with it, so the pointers aren't enough on their own. The
+/// other fields describe the code itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IseqFingerprint {
     pub label_ptr: usize,
