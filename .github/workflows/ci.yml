@@ -136,7 +136,7 @@ jobs:
         if: runner.os == 'linux'
         run: |
           set -e
-          sudo apt install -y libjemalloc2 libtcmalloc-minimal4
+          sudo apt-get update && sudo apt-get install -y libjemalloc2 libtcmalloc-minimal4
           os_triple="$(uname -m)-linux-gnu"
           target/${{ matrix.target }}/release/rbspy record env LD_PRELOAD=/usr/lib/$os_triple/libjemalloc.so.2 ruby ci/ruby-programs/short_program.rb
           target/${{ matrix.target }}/release/rbspy record env LD_PRELOAD=/usr/lib/$os_triple/libtcmalloc_minimal.so.4 ruby ci/ruby-programs/short_program.rb
