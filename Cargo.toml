@@ -21,29 +21,28 @@ members = [
 
 [dependencies]
 anyhow = "1.0.104"
-clap = { version = "4.6.4", features = ["derive"] }
-ctrlc = "3.5.0"
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = "3.5.4"
 directories = "6.0.0"
-env_logger = "0.11.11"
+env_logger = "0.11.13"
 inferno = "0.12.8"
 flate2 = "1.1.8"
-jiff = { version = "1.0.1", default-features = false, features = ["std"] }
-lazy_static = "1.5.1"
-libc = "0.2.191"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+libc = "0.2.192"
 log = "0.4.33"
 memmap2 = "0.9.12"
-proc-maps = "0.5.0"
+proc-maps = "0.6.0"
 prost = "0.14.4"
-rand = "0.10.0"
+rand = "0.10.5"
 rbspy-ruby-structs = { path = "ruby-structs", version="0.56.0" }
 remoteprocess = "0.5.5"
 semver = "1.0.27"
-serde = "1.0.229"
-serde_derive = "1.0.229"
-serde_json = "1.0.154"
-spytools = "0.5.0"
+serde = "1.0.230"
+serde_derive = "1.0.230"
+serde_json = "1.0.157"
+spytools = "0.5.1"
 terminal_size = "0.4.3"
-thiserror = "2.0.19"
+thiserror = "2.0.24"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", features = ["user"] }
@@ -55,7 +54,7 @@ libproc = "0.15.0"
 winapi = { version = "0.3.9", features = ["handleapi", "timeapi", "wow64apiset"] }
 
 [dev-dependencies]
-byteorder = "1.4.3"
+byteorder = "1.5.1"
 rbspy-testdata = "0.3.3"
 rstest = "0.29.0"
 tempfile = "3.23.0"
