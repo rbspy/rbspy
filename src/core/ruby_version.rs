@@ -1643,7 +1643,13 @@ macro_rules! iseq_body_4_1_0(
             const MAX_ISEQ_BYTES: usize = 8 << 20;
 
             for layout in [IseqBodyLayout::WithJitEntry, IseqBodyLayout::WithoutJitEntry] {
-                let body = copy_iseq_body_with_layout(addr, layout, source)?;
+                let body = match copy_iseq_body_with_layout(addr, layout, source) {
+                    Ok(body) => body,
+                    // The target's struct may be shorter than this layout and end right before
+                    // unmapped memory, so try the shorter one before giving up
+                    Err(_) if layout == IseqBodyLayout::WithJitEntry => continue,
+                    Err(e) => return Err(e),
+                };
                 let start = body.iseq_encoded as usize;
                 if start != 0 && pc >= start && pc - start <= MAX_ISEQ_BYTES {
                     return Ok((body, layout));
@@ -4753,6 +4759,30 @@ mod tests {
         assert_eq!(local.location.label as usize, 0x5678);
 
         assert!(copy_iseq_body(block_addr, encoded - word, &memory).is_err());
+    }
+
+    #[test]
+    fn test_copy_iseq_body_at_end_of_mapping_4_1_0() {
+        use bindings::ruby_4_1_0::rb_iseq_constant_body;
+        use ruby_version::ruby_4_1_0::copy_iseq_body;
+        const BASE: usize = 0x1000_0000;
+        const LEN: usize = 0x1000;
+
+        // Without jit_entry, the body is shorter than our binding. Reading the binding's full size
+        // would run past the end of the mapping.
+        let mut body: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        let addr = BASE + LEN - (std::mem::size_of_val(&body) - JIT_ENTRY_SIZE_4_1_0);
+        body.iseq_encoded = BASE as *mut _;
+        body.source_hash = 0x5678;
+        let mut memory = FakeMemory::new(BASE, LEN);
+        write_iseq_body_4_1_0(&mut memory, addr, &body, false);
+
+        let (copied, _) = copy_iseq_body(addr, BASE + 8, &memory).unwrap();
+        assert_eq!(copied.iseq_encoded as usize, BASE);
+        assert_eq!(copied.source_hash, 0x5678);
+
+        // A body that can't be read with either layout is still an error
+        assert!(copy_iseq_body(BASE + LEN, BASE + 8, &memory).is_err());
     }
 
     #[rstest]
