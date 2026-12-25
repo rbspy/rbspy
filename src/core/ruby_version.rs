@@ -365,7 +365,8 @@ macro_rules! ruby_version_v3_3_x(
             get_cfps!();
             get_pos!(rb_iseq_constant_body);
             get_lineno_2_6_0!();
-            get_stack_frame_3_3_0!();
+            iseq_body_3_3_0!();
+            get_stack_frame_3_3_0!(iseq);
             stack_field_2_5_0!();
             get_thread_status_2_6_0!();
             get_thread_id_3_2_0!();
@@ -373,6 +374,7 @@ macro_rules! ruby_version_v3_3_x(
 
             #[allow(non_upper_case_globals)]
             const ruby_fl_type_RUBY_FL_USHIFT: ruby_fl_type = ruby_fl_ushift_RUBY_FL_USHIFT as i32;
+            classext_classpath_3_3_0!();
             get_classpath!();
             rb_class_real_3_0_0!();
         }
@@ -394,7 +396,8 @@ macro_rules! ruby_version_v4_0_x(
             get_cfps!();
             get_pos!(rb_iseq_constant_body);
             get_lineno_2_6_0!();
-            get_stack_frame_3_3_0!();
+            iseq_body_3_3_0!();
+            get_stack_frame_3_3_0!(iseq);
             stack_field_2_5_0!();
             get_thread_status_2_6_0!();
             get_thread_id_3_2_0!();
@@ -402,6 +405,39 @@ macro_rules! ruby_version_v4_0_x(
 
             #[allow(non_upper_case_globals)]
             const ruby_fl_type_RUBY_FL_USHIFT: ruby_fl_type = ruby_fl_ushift_RUBY_FL_USHIFT as i32;
+            classext_classpath_3_3_0!();
+            get_classpath!();
+            rb_class_real_4_0_0!();
+        }
+    )
+);
+
+macro_rules! ruby_version_v4_1_x(
+    ($ruby_version:ident) => (
+        pub mod $ruby_version {
+            use std;
+            use anyhow::{Context, format_err, Result};
+            use bindings::$ruby_version::*;
+            use crate::core::process::ProcessMemory;
+
+            get_stack_trace!(rb_execution_context_struct, _iseq);
+            get_execution_context_from_vm!();
+            get_ruby_string_3_3_0!();
+            get_ruby_string_array_3_2_0!();
+            get_cfps_4_1_0!();
+            get_pos!(rb_iseq_constant_body);
+            get_lineno_4_1_0!();
+            iseq_body_4_1_0!();
+            get_stack_frame_3_3_0!(_iseq);
+            stack_field_2_5_0!();
+            get_thread_status_2_6_0!();
+            get_thread_id_3_2_0!();
+            get_cfunc_name!(0x1f);
+            get_symbol_string_4_1_0!();
+
+            #[allow(non_upper_case_globals)]
+            const ruby_fl_type_RUBY_FL_USHIFT: ruby_fl_type = ruby_fl_ushift_RUBY_FL_USHIFT as i32;
+            classext_classpath_4_1_0!();
             get_classpath!();
             rb_class_real_4_0_0!();
         }
@@ -647,6 +683,9 @@ macro_rules! get_execution_context_from_vm(
 
 macro_rules! get_stack_trace(
     ($thread_type:ident) => (
+        get_stack_trace!($thread_type, iseq);
+    );
+    ($thread_type:ident, $cfp_iseq:ident) => (
         use crate::core::process::Pid;
         use crate::core::types::{StackFrame, StackTrace};
 
@@ -697,7 +736,7 @@ macro_rules! get_stack_trace(
                 let cfunc = ruby_frame_cfunc(&cfp, source)?;
 
                 if !cfunc && cfp.pc as usize != 0 {
-                    let iseq_struct: rb_iseq_struct = source.copy_struct(cfp.iseq as usize)
+                    let iseq_struct: rb_iseq_struct = source.copy_struct(cfp.$cfp_iseq as usize)
                         .context("couldn't copy iseq struct")?;
 
                     let label_path  = get_stack_frame(&iseq_struct, &cfp, source, cache);
@@ -1290,6 +1329,25 @@ macro_rules! rb_class_real_4_0_0(
     )
 );
 
+macro_rules! classext_classpath_3_3_0(
+    () => (
+        fn classext_classpath(ext: &RClass_and_rb_classext_t) -> usize {
+            ext.classext.classpath as usize
+        }
+    )
+);
+
+// Ruby 4.1 moved the class path into a union that's shared with singleton classes and iclasses.
+// The slot is unused in singleton classes, and callers resolve iclasses to their module first.
+// https://github.com/ruby/ruby/blob/v4_1_0/internal/class.h#L65
+macro_rules! classext_classpath_4_1_0(
+    () => (
+        fn classext_classpath(ext: &RClass_and_rb_classext_t) -> usize {
+            unsafe { ext.classext.as_.class.classpath as usize }
+        }
+    )
+);
+
 macro_rules! get_classpath(
     () => (
         use crate::core::types::{ClassPath, MethodKey};
@@ -1304,10 +1362,10 @@ macro_rules! get_classpath(
             const RUBY_T_MASK: usize = 0x1f;
 
             let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
-            let mut path_addr = if ext.classext.classpath == 0 {
+            let mut path_addr = if classext_classpath(&ext) == 0 {
                 0x0f // Qnil
             } else {
-                ext.classext.classpath
+                classext_classpath(&ext)
             };
 
             let rbasic: RBasic = source.copy_struct(klass).with_context(|| format!("couldn't copy RBasic at {:#x}", klass))?;
@@ -1315,8 +1373,8 @@ macro_rules! get_classpath(
                 let real_klass = rb_class_real(rbasic.klass, source)?;
                 // https://github.com/ruby/ruby/blob/v3_4_5/variable.c#L359
                 let ext: RClass_and_rb_classext_t = source.copy_struct(real_klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", real_klass))?;
-                path_addr = if ext.classext.classpath != 0 {
-                    let modstr = get_ruby_string(ext.classext.classpath as usize, source)?;
+                path_addr = if classext_classpath(&ext) != 0 {
+                    let modstr = get_ruby_string(classext_classpath(&ext), source)?;
                     // Looking up the global symbol is not needed
                     // we can just compare the string value, albeit less efficient
                     if modstr == "Module" {
@@ -1342,9 +1400,9 @@ macro_rules! get_classpath(
         ) -> Result<ClassPath> where T: ProcessMemory {
 
             let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
-            if ext.classext.classpath != 0 {
+            if classext_classpath(&ext) != 0 {
                 return Ok(ClassPath {
-                    name: get_ruby_string(ext.classext.classpath as usize, source)?,
+                    name: get_ruby_string(classext_classpath(&ext), source)?,
                     singleton,
                     permanent: ext.classext.permanent_classpath(),
                 });
@@ -1427,7 +1485,7 @@ macro_rules! get_classpath(
                             if (klass & RUBY_IMMEDIATE_MASK == 0) {
                                 klass = rb_class_real(rbasic.klass, source)?;
                                 let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
-                                let class_path = get_ruby_string(ext.classext.classpath as usize, source)?;
+                                let class_path = get_ruby_string(classext_classpath(&ext), source)?;
                                 return Ok(ClassPath {
                                     name: format!("#<{}:{:#08x}>", class_path, klass),
                                     singleton,
@@ -1484,14 +1542,187 @@ macro_rules! get_classpath(
     )
 );
 
-macro_rules! get_stack_frame_3_3_0(
+macro_rules! iseq_body_3_3_0(
     () => (
+        fn copy_iseq_body<T: ProcessMemory>(
+            addr: usize,
+            _pc: usize,
+            source: &T,
+        ) -> Result<(rb_iseq_constant_body, ())> {
+            let body = source.copy_struct(addr)
+                .context("couldn't copy rb_iseq_constant_body")?;
+            Ok((body, ()))
+        }
+
+        fn copy_local_iseq_body<T: ProcessMemory>(
+            body_addr: usize,
+            body: &rb_iseq_constant_body,
+            _layout: (),
+            source: &T,
+        ) -> Result<Option<rb_iseq_constant_body>> {
+            if body.local_iseq.is_null() {
+                return Ok(None);
+            }
+            let local_iseq: rb_iseq_t = source.copy_struct(body.local_iseq as usize)
+                .context("couldn't read local iseq")?;
+            if local_iseq.body.is_null() {
+                return Ok(None);
+            }
+            if local_iseq.body as usize == body_addr {
+                return Ok(Some(*body));
+            }
+            let local_body = source.copy_struct(local_iseq.body as usize)
+                .context("couldn't copy local rb_iseq_constant_body")?;
+            Ok(Some(local_body))
+        }
+
+        fn iseq_type(body: &rb_iseq_constant_body) -> rb_iseq_type {
+            body.type_
+        }
+
+        fn iseq_size_fingerprint(body: &rb_iseq_constant_body) -> u32 {
+            body.iseq_size
+        }
+
+        fn base_label_addr(
+            body: &rb_iseq_constant_body,
+            _local_body: Option<&rb_iseq_constant_body>,
+        ) -> usize {
+            body.location.base_label as usize
+        }
+    )
+);
+
+macro_rules! iseq_body_4_1_0(
+    () => (
+        /// Whether rb_iseq_constant_body starts with `jit_entry`. Ruby 4.1 moved that field to the
+        /// front of the struct, and it only exists if ruby was built with YJIT or ZJIT, so every
+        /// other field's offset depends on how the target was built. Our bindings include it.
+        ///
+        /// https://github.com/ruby/ruby/blob/v4_1_0/vm_core.h#L571
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(crate) enum IseqBodyLayout {
+            WithJitEntry,
+            WithoutJitEntry,
+        }
+
+        const JIT_ENTRY_SIZE: usize = std::mem::size_of::<rb_jit_func_t>();
+        const _: () = assert!(std::mem::offset_of!(rb_iseq_constant_body, jit_entry) == 0);
+        const _: () = assert!(std::mem::offset_of!(rb_iseq_constant_body, iseq_encoded) == JIT_ENTRY_SIZE);
+
+        fn copy_iseq_body_with_layout<T: ProcessMemory>(
+            addr: usize,
+            layout: IseqBodyLayout,
+            source: &T,
+        ) -> Result<rb_iseq_constant_body> {
+            let missing = match layout {
+                IseqBodyLayout::WithJitEntry => 0,
+                IseqBodyLayout::WithoutJitEntry => JIT_ENTRY_SIZE,
+            };
+            let mut body = std::mem::MaybeUninit::<rb_iseq_constant_body>::zeroed();
+            // Safety: the bytes are initialized, and every bit pattern is valid for the struct
+            unsafe {
+                let bytes = std::slice::from_raw_parts_mut(
+                    body.as_mut_ptr() as *mut u8,
+                    std::mem::size_of::<rb_iseq_constant_body>(),
+                );
+                source.read(addr, &mut bytes[missing..])
+                    .context("couldn't copy rb_iseq_constant_body")?;
+                Ok(body.assume_init())
+            }
+        }
+
+        /// Copies the body of the iseq that `pc` is executing. The right layout is the one that
+        /// puts iseq_encoded just before `pc`.
+        pub(crate) fn copy_iseq_body<T: ProcessMemory>(
+            addr: usize,
+            pc: usize,
+            source: &T,
+        ) -> Result<(rb_iseq_constant_body, IseqBodyLayout)> {
+            // Far longer than real iseqs, and far shorter than the distance to unrelated memory
+            const MAX_ISEQ_BYTES: usize = 8 << 20;
+
+            for layout in [IseqBodyLayout::WithJitEntry, IseqBodyLayout::WithoutJitEntry] {
+                let body = copy_iseq_body_with_layout(addr, layout, source)?;
+                let start = body.iseq_encoded as usize;
+                if start != 0 && pc >= start && pc - start <= MAX_ISEQ_BYTES {
+                    return Ok((body, layout));
+                }
+            }
+            Err(crate::core::types::MemoryCopyError::Message(format!("program counter and iseq are out of sync")).into())
+        }
+
+        /// Like ISEQ_LOCAL. Bodies that have a parent are followed by a rb_iseq_parent_link.
+        /// https://github.com/ruby/ruby/blob/v4_1_0/vm_core.h#L673
+        pub(crate) fn copy_local_iseq_body<T: ProcessMemory>(
+            body_addr: usize,
+            body: &rb_iseq_constant_body,
+            layout: IseqBodyLayout,
+            source: &T,
+        ) -> Result<Option<rb_iseq_constant_body>> {
+            if !body.has_parent() {
+                return Ok(Some(*body));
+            }
+            let body_size = std::mem::size_of::<rb_iseq_constant_body>() - match layout {
+                IseqBodyLayout::WithJitEntry => 0,
+                IseqBodyLayout::WithoutJitEntry => JIT_ENTRY_SIZE,
+            };
+            let [_parent_iseq, local_iseq]: [usize; 2] = source.copy_struct(body_addr + body_size)
+                .context("couldn't copy rb_iseq_parent_link")?;
+            if local_iseq == 0 {
+                return Ok(None);
+            }
+            let local_iseq: rb_iseq_struct = source.copy_struct(local_iseq)
+                .context("couldn't read local iseq")?;
+            if local_iseq.body.is_null() {
+                return Ok(None);
+            }
+            if local_iseq.body as usize == body_addr {
+                return Ok(Some(*body));
+            }
+            Ok(Some(copy_iseq_body_with_layout(local_iseq.body as usize, layout, source)?))
+        }
+
+        fn iseq_type(body: &rb_iseq_constant_body) -> rb_iseq_type {
+            body.type_()
+        }
+
+        // Only good for telling iseqs apart. See iseq_size for the real size.
+        fn iseq_size_fingerprint(body: &rb_iseq_constant_body) -> u32 {
+            body.iseq_size_packed() as u32
+        }
+
+        /// The iseq's size in words, like iseq_body_iseq_size
+        /// https://github.com/ruby/ruby/blob/v4_1_0/vm_core.h#L709
+        fn iseq_size<T: ProcessMemory>(body: &rb_iseq_constant_body, source: &T) -> Result<usize> {
+            if !body.sizes_overflowed() {
+                return Ok(body.iseq_size_packed() as usize);
+            }
+            // The real sizes follow the variable data, and iseq_size is the first of them
+            let size: u32 = source.copy_struct(body.variable as usize + std::mem::size_of::<rb_iseq_variable>())
+                .context("couldn't copy rb_iseq_sizes")?;
+            Ok(size as usize)
+        }
+
+        /// Ruby 4.1 no longer stores the base label; it's the label of the local iseq.
+        /// https://github.com/ruby/ruby/blob/v4_1_0/iseq.c#L2218
+        fn base_label_addr(
+            body: &rb_iseq_constant_body,
+            local_body: Option<&rb_iseq_constant_body>,
+        ) -> usize {
+            local_body.unwrap_or(body).location.label as usize
+        }
+    )
+);
+
+macro_rules! get_stack_frame_3_3_0(
+    ($cfp_iseq:ident) => (
         fn iseq_fingerprint(body: &rb_iseq_constant_body) -> crate::core::types::IseqFingerprint {
             let range = &body.location.code_location;
             crate::core::types::IseqFingerprint {
                 label_ptr: body.location.label as usize,
                 pathobj_ptr: body.location.pathobj as usize,
-                iseq_size: body.iseq_size,
+                iseq_size: iseq_size_fingerprint(body),
                 code_range: [
                     range.beg_pos.lineno,
                     range.beg_pos.column,
@@ -1519,11 +1750,10 @@ macro_rules! get_stack_frame_3_3_0(
                 definition: m.def as usize,
                 defined_class: m.defined_class as usize,
             });
-            let frame_key = (cfp.iseq as usize, method);
+            let frame_key = (cfp.$cfp_iseq as usize, method);
             if let Some(cached) = cache.frame(&frame_key) {
                 if cached.body_ptr == iseq_struct.body as usize {
-                    let body: rb_iseq_constant_body = source.copy_struct(cached.body_ptr)
-                        .context("couldn't copy rb_iseq_constant_body")?;
+                    let (body, _) = copy_iseq_body(cached.body_ptr, cfp.pc as usize, source)?;
                     if cached.fingerprint == iseq_fingerprint(&body) {
                         return Ok(StackFrame{
                             name: cached.name,
@@ -1570,31 +1800,19 @@ macro_rules! get_stack_frame_3_3_0(
             if iseq.body.is_null() {
                 return Err(format_err!("iseq body is null"));
             }
-            let body: rb_iseq_constant_body =
-                source.copy_struct(iseq.body as usize)
-                    .context("couldn't copy rb_iseq_constant_body")?;
+            let (body, layout) = copy_iseq_body(iseq.body as usize, cfp.pc as usize, source)?;
             let rstring: RString = source.copy_struct(body.location.label as usize)
                 .context("couldn't copy RString")?;
 
-            let mut method_name = "".to_string();
-            if !body.local_iseq.is_null() {
-                // https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1801 calls
-                // https://github.com/ruby/ruby/blob/v3_3_0/iseq.c#L1234
-                let local_iseq: rb_iseq_t = source.copy_struct(body.local_iseq as usize)
-                    .context("couldn't read local iseq")?;
-                if !local_iseq.body.is_null() {
-                    let local_body: rb_iseq_constant_body = if local_iseq.body == iseq.body {
-                        body
-                    } else {
-                        source.copy_struct(local_iseq.body as usize)
-                            .context("couldn't copy local rb_iseq_constant_body")?
-                    };
-                    if local_body.type_ == rb_iseq_type_ISEQ_TYPE_METHOD {
-                        method_name = get_ruby_string(local_body.location.base_label as usize, source)?;
-                    }
+            // https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1801 calls
+            // https://github.com/ruby/ruby/blob/v3_3_0/iseq.c#L1234
+            let local_body = copy_local_iseq_body(iseq.body as usize, &body, layout, source)?;
+            let method_name = match &local_body {
+                Some(local_body) if iseq_type(local_body) == rb_iseq_type_ISEQ_TYPE_METHOD => {
+                    get_ruby_string(base_label_addr(local_body, Some(local_body)), source)?
                 }
-
-            }
+                _ => "".to_string(),
+            };
             let paths = get_ruby_string_array(
                 body.location.pathobj as usize,
                 rstring.basic.klass as usize,
@@ -1606,7 +1824,7 @@ macro_rules! get_stack_frame_3_3_0(
             });
 
             let label = get_ruby_string(body.location.label as usize, source)?;
-            let base_label = get_ruby_string(body.location.base_label as usize, source)?;
+            let base_label = get_ruby_string(base_label_addr(&body, local_body.as_ref()), source)?;
             let full_label = profile_frame_full_label(&class_path.name, &label, &base_label, &method_name, class_path.singleton);
 
             if paths.complete && class_path.permanent {
@@ -1828,9 +2046,138 @@ macro_rules! get_lineno_2_6_0(
     )
 );
 
+macro_rules! get_lineno_4_1_0(
+    () => (
+        // Port of calc_pos and rb_iseq_previous_lineno
+        // https://github.com/ruby/ruby/blob/v4_1_0/vm_backtrace.c#L42
+        // https://github.com/ruby/ruby/blob/v4_1_0/iseq.c#L3095
+        pub(crate) fn get_lineno<T>(
+            iseq_struct: &rb_iseq_constant_body,
+            cfp: &rb_control_frame_t,
+            source: &T,
+        ) -> Result<usize> where T: ProcessMemory {
+            let size = iseq_size(iseq_struct, source)?;
+            let start = iseq_struct.iseq_encoded as usize;
+            // Index of the instruction being executed. Validates pc.
+            let pos = get_pos(iseq_struct, cfp)?;
+            if pos >= size {
+                return Err(format_err!("program counter is past the end of the iseq"));
+            }
+
+            if iseq_struct.insns_info_packed() {
+                // Each instruction's slot holds, in its top 16 bits, the line of the instruction
+                // before it, relative to first_lineno. The last instruction's line is in slot 0.
+                // https://github.com/ruby/ruby/blob/v4_1_0/vm_core.h#L473
+                let first_lineno = iseq_struct.location.first_lineno as i64;
+                let next = (cfp.pc as usize - start) / std::mem::size_of::<VALUE>();
+                let lineno = if next == 0 {
+                    // Nothing has executed yet. Finding the first instruction's line would mean
+                    // decoding it to get its length, so settle for where the iseq starts.
+                    first_lineno
+                } else {
+                    let slot_addr = start + (next % size) * std::mem::size_of::<VALUE>();
+                    let slot: u64 = source.copy_struct(slot_addr)
+                        .with_context(|| format!("couldn't copy instruction at {:#x}", slot_addr))?;
+                    first_lineno + (slot as i64 >> 48)
+                };
+                return usize::try_from(lineno).context("line number is negative");
+            }
+
+            // struct iseq_insn_info is followed by its entries, the node ids, and then (aligned to
+            // 8 bytes) the succ_index_table
+            // https://github.com/ruby/ruby/blob/v4_1_0/iseq.c#L1269
+            let info_addr = unsafe { iseq_struct.insns_info.info as usize };
+            if info_addr == 0 {
+                return Err(format_err!("line number is not available"));
+            }
+            let [t_size, node_ids_size]: [u32; 2] = source.copy_struct(info_addr)
+                .with_context(|| format!("couldn't copy iseq_insn_info at {:#x}", info_addr))?;
+            let (t_size, node_ids_size) = (t_size as usize, node_ids_size as usize);
+            let entries_addr = info_addr + std::mem::size_of::<[u32; 2]>();
+            let entry_size = std::mem::size_of::<iseq_insn_info_entry>();
+            let index = match t_size {
+                0 => return Err(format_err!("line number is not available")),
+                1 => 0,
+                _ => {
+                    let table_offset = (entries_addr - info_addr) + t_size * entry_size + node_ids_size;
+                    let table = info_addr + table_offset.next_multiple_of(std::mem::size_of::<u64>());
+                    let rank = crate::core::ruby_version::succ_index_table::lookup(table, pos, source)
+                        .with_context(|| format!("couldn't look up position {} in succ_index_table at {:#x}", pos, table))?;
+                    if rank == 0 || rank > t_size {
+                        return Err(format_err!("line table index {} is out of range for {} entries", rank, t_size));
+                    }
+                    rank - 1
+                }
+            };
+            let entry_addr = entries_addr + index * entry_size;
+            let entry: iseq_insn_info_entry = source.copy_struct(entry_addr)
+                .with_context(|| format!("couldn't copy iseq_insn_info_entry at {:#x}", entry_addr))?;
+            Ok(entry.line_no as usize)
+        }
+    )
+);
+
+macro_rules! get_cfps_4_1_0(
+    () => (
+        get_cfps!(copy_raw_cfps);
+
+        fn get_cfps<T: ProcessMemory>(
+            cfp_address: usize,
+            stack_base: usize,
+            source: &T
+        ) -> Result<Vec<rb_control_frame_t>> {
+            let mut cfps = copy_raw_cfps(cfp_address, stack_base, source)?;
+            for cfp in cfps.iter_mut() {
+                if let Some((pc, iseq)) = zjit_frame(cfp.jit_return as usize, source) {
+                    cfp.pc = pc as *const _;
+                    cfp._iseq = iseq as *const _;
+                }
+            }
+            Ok(cfps)
+        }
+
+        /// Returns the pc and iseq of a frame that was pushed by ZJIT, which keeps them in its own
+        /// zjit_jit_frame_t and leaves stale values in the control frame. jit_return points just
+        /// past a native stack slot holding the address of that struct.
+        ///
+        /// YJIT also uses jit_return, but for a code address. We can't tell which JIT is active
+        /// from here, so check that we end up at an iseq.
+        ///
+        /// https://github.com/ruby/ruby/blob/v4_1_0/zjit.h#L107
+        pub(crate) fn zjit_frame<T: ProcessMemory>(jit_return: usize, source: &T) -> Option<(usize, usize)> {
+            const RUBY_T_IMEMO: usize = 0x1a;
+            const RUBY_T_MASK: usize = 0x1f;
+            const IMEMO_MASK: usize = 0x1f;
+            const WORD: usize = std::mem::size_of::<usize>();
+
+            // Zero for interpreter frames, and 1 (ZJIT_JIT_RETURN_C_FRAME) for C frames
+            if jit_return < WORD || jit_return % WORD != 0 {
+                return None;
+            }
+            let jit_frame: usize = source.copy_struct(jit_return - WORD).ok()?;
+            if jit_frame == 0 || jit_frame % WORD != 0 {
+                return None;
+            }
+            let [pc, iseq]: [usize; 2] = source.copy_struct(jit_frame).ok()?;
+            if pc == 0 || iseq == 0 || iseq % WORD != 0 {
+                return None;
+            }
+            let flags: usize = source.copy_struct(iseq).ok()?;
+            let imemo_type = (flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK;
+            if flags & RUBY_T_MASK != RUBY_T_IMEMO || imemo_type != imemo_type_imemo_iseq as usize {
+                return None;
+            }
+            Some((pc, iseq))
+        }
+    )
+);
+
 macro_rules! get_cfps(
     () => (
-        fn get_cfps<T>(
+        get_cfps!(get_cfps);
+    );
+    ($name:ident) => (
+        fn $name<T>(
             cfp_address: usize,
             stack_base: usize,
             source: &T
@@ -1865,119 +2212,14 @@ macro_rules! get_cfunc_name_unsupported(
     )
 );
 
-macro_rules! get_cfunc_name(
+macro_rules! get_symbol_string_2_6_0(
     () => (
-
-        fn ruby_frame_cfunc<T>(
-            cfp: &rb_control_frame_t,
-            source: &T
-        ) -> Result<bool> where T: ProcessMemory {
-            let frame_flag: usize = unsafe {
-                source.copy_struct(cfp.ep.offset(0) as usize).with_context(|| format!("couldn't copy frame flag at {:#x}", cfp.ep.offset(0) as usize))?
-            };
-            const VM_FRAME_MAGIC_CFUNC: usize = 0x55550001;
-            const VM_FRAME_MAGIC_MASK: usize = 0x7fff0001;
-
-            Ok((frame_flag & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_CFUNC)
-        }
-
-        // https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1813
-        pub fn qualified_method_name(class_path: &str, method_name: &str, singleton: bool) -> String {
-            if method_name.is_empty() {
-                return method_name.to_string();
-            }
-
-            if !class_path.is_empty() {
-                let join_char = if singleton { "." } else { "#" };
-                return format!("{}{}{}", class_path, join_char, method_name);
-            }
-
-            method_name.to_string()
-        }
-
-        // Like rb_vm_frame_method_entry, but only checks the frame's own env
-        // https://github.com/ruby/ruby/blob/v3_3_0/vm_insnhelper.c#L733
-        //
-        // Ruby walks from a block's env up to its method's env, so rb_profile_frames names a
-        // block frame after its method. Checking only the frame's own env keeps labels like
-        // "block in foo" and keeps the frame's own iseq for line numbers. A method's env is
-        // local, so it never walks, and its slot may hold an svar wrapping the method entry
-        // once the method uses $~ or $_.
-        pub(crate) fn locate_method_entry<T>(
-            ep: &*const usize,
-            source: &T,
-        ) -> Result<usize> where T: ProcessMemory {
-            let me_cref_addr = unsafe { ep.offset(-2) } as usize;
-            let env_me_cref: usize = source.copy_struct(me_cref_addr)
-                .with_context(|| format!("couldn't copy env me_cref at {:#x}", me_cref_addr))?;
-            check_method_entry(env_me_cref, true, source)
-        }
-
-        // tries to mimic https://github.com/ruby/ruby/blob/v3_3_0/vm_insnhelper.c#L707
-        fn check_method_entry<T: ProcessMemory>(
-            raw_imemo: usize,
-            can_be_svar: bool,
-            source: &T
-        ) -> Result<usize> {
-            //https://github.com/ruby/ruby/blob/v3_4_5/internal/imemo.h#L21
-            const IMEMO_MASK: usize = 0x0f;
-            if raw_imemo == 0 {
-                return Ok(0);
-            }
-            let imemo: rb_method_entry_struct = source.copy_struct(raw_imemo).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", raw_imemo))?;
-
-            // These type constants are defined in ruby's internal/imemo.h
-            #[allow(non_upper_case_globals)]
-            match ((imemo.flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK) as u32 {
-                imemo_type_imemo_ment => Ok(raw_imemo),
-                imemo_type_imemo_svar => {
-                    if can_be_svar {
-                        let svar: vm_svar = source.copy_struct(raw_imemo).with_context(|| format!("couldn't copy vm_svar at {:#x}", raw_imemo))?;
-                        check_method_entry(svar.cref_or_me as usize, false, source)
-                    } else {
-                        Ok(0)
-                    }
-                },
-                _ => Ok(0)
-            }
-        }
-
-        // we should read that here and return the qualified name
-        fn get_cfunc_name<T: ProcessMemory>(
-            cfp: &rb_control_frame_t,
+        /// Returns the address of the RString for a method ID
+        fn get_symbol_string<T: ProcessMemory>(
             global_symbols_address: usize,
+            method_id: usize,
             source: &T,
-            _pid: Pid,
-            cache: &mut crate::core::types::StackScannerCache,
-        ) -> Result<String> {
-            const IMEMO_MASK: usize = 0x0f;
-
-            let cme = locate_method_entry(&cfp.ep, source)?;
-
-            let imemo: rb_method_entry_struct = source.copy_struct(cme).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", cme))?;
-            if imemo.def.is_null() {
-                return Err(format_err!("No method definition").into());
-            }
-
-
-            let ttype = ((imemo.flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK) as usize;
-            if ttype != imemo_type_imemo_ment as usize {
-                return Err(format_err!("Not a method entry").into());
-            }
-
-            let def: rb_method_definition_struct = source.copy_struct(imemo.def as usize).with_context(|| format!("couldn't copy rb_method_definition_struct at {:#x}", imemo.def as usize))?;
-            let method_id = def.original_id as usize;
-
-            let method = MethodKey {
-                entry: cme,
-                definition: imemo.def as usize,
-                defined_class: imemo.defined_class as usize,
-            };
-            let cache_key = (method, method_id);
-            if let Some(name) = cache.cfunc_name(&cache_key) {
-                return Ok(name);
-            }
-
+        ) -> Result<usize> {
             #[allow(non_camel_case_types)]
             type rb_id_serial_t = u32;
 
@@ -2037,7 +2279,213 @@ macro_rules! get_cfunc_name(
             let offset = (serial % 512) * 2;
             let rstring_remote_ptr = (array_ptr as usize) + offset * std::mem::size_of::<usize>();
             let rstring_ptr: usize = source.copy_struct(rstring_remote_ptr as usize).with_context(|| format!("couldn't copy RString pointer at {:#x}", rstring_remote_ptr as usize))?;
-            let method_name = get_ruby_string(rstring_ptr as usize, source)?;
+            Ok(rstring_ptr)
+        }
+    )
+);
+
+macro_rules! get_symbol_string_4_1_0(
+    () => (
+        /// Returns the address of the RString for a method ID. As of Ruby 4.1, the symbol table is
+        /// a directory of 512-entry buckets, each wrapped in a TypedData object.
+        ///
+        /// https://github.com/ruby/ruby/blob/v4_1_0/symbol.c#L877
+        pub(crate) fn get_symbol_string<T: ProcessMemory>(
+            global_symbols_address: usize,
+            method_id: usize,
+            source: &T,
+        ) -> Result<usize> {
+            const ID_ENTRY_UNIT: usize = 512;
+
+            // These are declared in symbol.c and darray.h, so not accessible by bindgen
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct Symbols {
+                next_id: u32,
+                sym_set: VALUE,
+                ids: VALUE,
+            }
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct IdEntryDir {
+                capa: std::os::raw::c_long,
+                entries: usize,
+            }
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct SymIdEntry {
+                sym: VALUE,
+                str_: VALUE,
+            }
+            // struct rb_darray_meta: size and capa
+            const DARRAY_META_SIZE: usize = 2 * std::mem::size_of::<usize>();
+
+            #[repr(C)]
+            #[derive(Copy, Clone)]
+            struct RTypedData {
+                basic: RBasic,
+                fields_obj: VALUE,
+                type_: VALUE,
+                data: usize,
+            }
+            fn typed_data<T: ProcessMemory>(addr: usize, source: &T) -> Result<usize> {
+                let object: RTypedData = source.copy_struct(addr)
+                    .with_context(|| format!("couldn't copy RTypedData at {:#x}", addr))?;
+                Ok(object.data)
+            }
+
+            let symbols: Symbols = source.copy_struct(global_symbols_address)
+                .with_context(|| format!("couldn't copy rb_symbols_t at {:#x}", global_symbols_address))?;
+
+            // rb_id_to_serial
+            let mut serial = method_id;
+            if method_id > ruby_method_ids_tLAST_OP_ID as usize {
+                serial = method_id >> ruby_id_types_RUBY_ID_SCOPE_SHIFT;
+            }
+            if serial == 0 || serial >= symbols.next_id as usize {
+                return Err(format_err!("Invalid method ID"));
+            }
+
+            let dir: IdEntryDir = source.copy_struct(typed_data(symbols.ids as usize, source)?)
+                .context("couldn't copy symbol ID directory")?;
+            let idx = serial / ID_ENTRY_UNIT;
+            if idx >= dir.capa as usize {
+                return Err(format_err!("Invalid index in symbol ID directory"));
+            }
+            let bucket: usize = source.copy_struct(dir.entries + idx * std::mem::size_of::<VALUE>())
+                .context("couldn't copy symbol ID bucket pointer")?;
+            if bucket == 0 {
+                return Err(format_err!("Symbol ID bucket is empty"));
+            }
+            let entry_addr = typed_data(bucket, source)?
+                + DARRAY_META_SIZE
+                + (serial % ID_ENTRY_UNIT) * std::mem::size_of::<SymIdEntry>();
+            let entry: SymIdEntry = source.copy_struct(entry_addr)
+                .with_context(|| format!("couldn't copy symbol ID entry at {:#x}", entry_addr))?;
+            Ok(entry.str_ as usize)
+        }
+    )
+);
+
+macro_rules! get_cfunc_name(
+    () => (
+        get_cfunc_name!(0x0f);
+        get_symbol_string_2_6_0!();
+    );
+    ($imemo_mask:literal) => (
+
+        fn ruby_frame_cfunc<T>(
+            cfp: &rb_control_frame_t,
+            source: &T
+        ) -> Result<bool> where T: ProcessMemory {
+            let frame_flag: usize = unsafe {
+                source.copy_struct(cfp.ep.offset(0) as usize).with_context(|| format!("couldn't copy frame flag at {:#x}", cfp.ep.offset(0) as usize))?
+            };
+            const VM_FRAME_MAGIC_CFUNC: usize = 0x55550001;
+            const VM_FRAME_MAGIC_MASK: usize = 0x7fff0001;
+
+            Ok((frame_flag & VM_FRAME_MAGIC_MASK) == VM_FRAME_MAGIC_CFUNC)
+        }
+
+        // https://github.com/ruby/ruby/blob/v3_3_0/vm_backtrace.c#L1813
+        pub fn qualified_method_name(class_path: &str, method_name: &str, singleton: bool) -> String {
+            if method_name.is_empty() {
+                return method_name.to_string();
+            }
+
+            if !class_path.is_empty() {
+                let join_char = if singleton { "." } else { "#" };
+                return format!("{}{}{}", class_path, join_char, method_name);
+            }
+
+            method_name.to_string()
+        }
+
+        // Like rb_vm_frame_method_entry, but only checks the frame's own env
+        // https://github.com/ruby/ruby/blob/v3_3_0/vm_insnhelper.c#L733
+        //
+        // Ruby walks from a block's env up to its method's env, so rb_profile_frames names a
+        // block frame after its method. Checking only the frame's own env keeps labels like
+        // "block in foo" and keeps the frame's own iseq for line numbers. A method's env is
+        // local, so it never walks, and its slot may hold an svar wrapping the method entry
+        // once the method uses $~ or $_.
+        pub(crate) fn locate_method_entry<T>(
+            ep: &*const usize,
+            source: &T,
+        ) -> Result<usize> where T: ProcessMemory {
+            let me_cref_addr = unsafe { ep.offset(-2) } as usize;
+            let env_me_cref: usize = source.copy_struct(me_cref_addr)
+                .with_context(|| format!("couldn't copy env me_cref at {:#x}", me_cref_addr))?;
+            check_method_entry(env_me_cref, true, source)
+        }
+
+        // tries to mimic https://github.com/ruby/ruby/blob/v3_3_0/vm_insnhelper.c#L707
+        fn check_method_entry<T: ProcessMemory>(
+            raw_imemo: usize,
+            can_be_svar: bool,
+            source: &T
+        ) -> Result<usize> {
+            //https://github.com/ruby/ruby/blob/v3_4_5/internal/imemo.h#L21
+            const IMEMO_MASK: usize = $imemo_mask;
+            if raw_imemo == 0 {
+                return Ok(0);
+            }
+            let imemo: rb_method_entry_struct = source.copy_struct(raw_imemo).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", raw_imemo))?;
+
+            // These type constants are defined in ruby's internal/imemo.h
+            #[allow(non_upper_case_globals)]
+            match ((imemo.flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK) as u32 {
+                imemo_type_imemo_ment => Ok(raw_imemo),
+                imemo_type_imemo_svar => {
+                    if can_be_svar {
+                        let svar: vm_svar = source.copy_struct(raw_imemo).with_context(|| format!("couldn't copy vm_svar at {:#x}", raw_imemo))?;
+                        check_method_entry(svar.cref_or_me as usize, false, source)
+                    } else {
+                        Ok(0)
+                    }
+                },
+                _ => Ok(0)
+            }
+        }
+
+        // we should read that here and return the qualified name
+        fn get_cfunc_name<T: ProcessMemory>(
+            cfp: &rb_control_frame_t,
+            global_symbols_address: usize,
+            source: &T,
+            _pid: Pid,
+            cache: &mut crate::core::types::StackScannerCache,
+        ) -> Result<String> {
+            const IMEMO_MASK: usize = $imemo_mask;
+
+            let cme = locate_method_entry(&cfp.ep, source)?;
+
+            let imemo: rb_method_entry_struct = source.copy_struct(cme).with_context(|| format!("couldn't copy rb_method_entry_struct at {:#x}", cme))?;
+            if imemo.def.is_null() {
+                return Err(format_err!("No method definition").into());
+            }
+
+
+            let ttype = ((imemo.flags >> ruby_fl_type_RUBY_FL_USHIFT) & IMEMO_MASK) as usize;
+            if ttype != imemo_type_imemo_ment as usize {
+                return Err(format_err!("Not a method entry").into());
+            }
+
+            let def: rb_method_definition_struct = source.copy_struct(imemo.def as usize).with_context(|| format!("couldn't copy rb_method_definition_struct at {:#x}", imemo.def as usize))?;
+            let method_id = def.original_id as usize;
+
+            let method = MethodKey {
+                entry: cme,
+                definition: imemo.def as usize,
+                defined_class: imemo.defined_class as usize,
+            };
+            let cache_key = (method, method_id);
+            if let Some(name) = cache.cfunc_name(&cache_key) {
+                return Ok(name);
+            }
+
+            let rstring_ptr = get_symbol_string(global_symbols_address, method_id, source)?;
+            let method_name = get_ruby_string(rstring_ptr, source)?;
             let Ok(class_path) = get_classpath(cme, source) else {
                 return Ok(method_name);
             };
@@ -2194,6 +2642,7 @@ ruby_version_v4_0_x!(ruby_4_0_7);
 ruby_version_v4_0_x!(ruby_4_0_8);
 ruby_version_v4_0_x!(ruby_4_0_9);
 ruby_version_v4_0_x!(ruby_4_0_10);
+ruby_version_v4_1_x!(ruby_4_1_0);
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
@@ -4237,6 +4686,209 @@ mod tests {
 
         let result = ruby_version::ruby_4_0_7::rb_class_real(class_a, &memory);
         assert!(result.is_err());
+    }
+
+    const JIT_ENTRY_SIZE_4_1_0: usize = std::mem::size_of::<bindings::ruby_4_1_0::rb_jit_func_t>();
+
+    /// Writes an iseq body the way a ruby built with or without a JIT would
+    fn write_iseq_body_4_1_0(
+        memory: &mut FakeMemory,
+        addr: usize,
+        body: &bindings::ruby_4_1_0::rb_iseq_constant_body,
+        has_jit_entry: bool,
+    ) {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(body as *const _ as *const u8, std::mem::size_of_val(body))
+        };
+        let bytes = &bytes[if has_jit_entry {
+            0
+        } else {
+            JIT_ENTRY_SIZE_4_1_0
+        }..];
+        let start = addr - memory.base;
+        memory.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+    }
+
+    #[rstest]
+    #[case::with_jit_entry(true)]
+    #[case::without_jit_entry(false)]
+    fn test_copy_iseq_body_4_1_0(#[case] has_jit_entry: bool) {
+        use bindings::ruby_4_1_0::{rb_iseq_constant_body, rb_iseq_struct};
+        use ruby_version::ruby_4_1_0::{copy_iseq_body, copy_local_iseq_body};
+        const BASE: usize = 0x1000_0000;
+        let word = std::mem::size_of::<usize>();
+        let (block_addr, method_iseq, method_addr) = (BASE, BASE + 0x200, BASE + 0x300);
+        let encoded = BASE + 0x800;
+
+        let mut memory = FakeMemory::new(BASE, 0x1000);
+        let mut block: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        block.iseq_encoded = encoded as *mut _;
+        block.stack_max = 5;
+        block.local_table_size = 2;
+        block.location.label = 0x1234;
+        block.set_has_parent(true);
+        write_iseq_body_4_1_0(&mut memory, block_addr, &block, has_jit_entry);
+        let link = block_addr + std::mem::size_of_val(&block)
+            - if has_jit_entry {
+                0
+            } else {
+                JIT_ENTRY_SIZE_4_1_0
+            };
+        memory.write_word(link + word, method_iseq);
+        memory.write_word(
+            method_iseq + std::mem::offset_of!(rb_iseq_struct, body),
+            method_addr,
+        );
+        let mut method: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        method.iseq_encoded = (BASE + 0x900) as *mut _;
+        method.location.label = 0x5678;
+        write_iseq_body_4_1_0(&mut memory, method_addr, &method, has_jit_entry);
+
+        let (body, layout) = copy_iseq_body(block_addr, encoded + 3 * word, &memory).unwrap();
+        assert_eq!(body.iseq_encoded as usize, encoded);
+        assert_eq!(body.location.label as usize, 0x1234);
+        let local = copy_local_iseq_body(block_addr, &body, layout, &memory)
+            .unwrap()
+            .unwrap();
+        assert_eq!(local.location.label as usize, 0x5678);
+
+        assert!(copy_iseq_body(block_addr, encoded - word, &memory).is_err());
+    }
+
+    #[rstest]
+    #[case::not_started(0, false, Some(10))]
+    #[case::after_first_insn(2, false, Some(11))]
+    #[case::line_before_first_lineno(3, false, Some(9))]
+    #[case::pc_at_end(5, false, Some(14))]
+    #[case::pc_past_end(6, false, None)]
+    #[case::overflowed_sizes(5, true, Some(14))]
+    fn test_get_lineno_packed_4_1_0(
+        #[case] pc_words: usize,
+        #[case] sizes_overflowed: bool,
+        #[case] expected: Option<usize>,
+    ) {
+        use bindings::ruby_4_1_0::{rb_control_frame_t, rb_iseq_constant_body, rb_iseq_variable};
+        const BASE: usize = 0x1000_0000;
+        const VARIABLE: usize = BASE + 0x100;
+        let word = std::mem::size_of::<usize>();
+
+        // Instructions at 0, 2, and 3 are on lines 11, 9, and 14. Each slot has the line of the
+        // previous instruction in its top 16 bits, and slot 0 has the last one's.
+        let mut memory = FakeMemory::new(BASE, 0x1000);
+        for (slot, delta) in [(0, 4i16), (2, 1), (3, -1)] {
+            let insn = 0xabcd | (0x7fff << 32) | ((delta as u16 as usize) << 48);
+            memory.write_word(BASE + slot * word, insn);
+        }
+        memory.write_u32(VARIABLE + std::mem::size_of::<rb_iseq_variable>(), 5);
+
+        let mut iseq: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        iseq.iseq_encoded = BASE as *mut _;
+        iseq.location.first_lineno = 10;
+        iseq.variable = VARIABLE as *mut _;
+        iseq.set_insns_info_packed(true);
+        if sizes_overflowed {
+            iseq.set_sizes_overflowed(true);
+        } else {
+            iseq.set_iseq_size_packed(5);
+        }
+        let mut cfp: rb_control_frame_t = unsafe { std::mem::zeroed() };
+        cfp.pc = (BASE + pc_words * word) as *const _;
+
+        let lineno = ruby_version::ruby_4_1_0::get_lineno(&iseq, &cfp, &memory).ok();
+        assert_eq!(lineno, expected);
+    }
+
+    #[rstest]
+    #[case::pc_at_start(0, 2)]
+    #[case::first_loop_body(14, 4)]
+    #[case::second_loop_condition(48, 7)]
+    #[case::sum(56, 10)]
+    #[case::pc_at_end(59, 11)]
+    fn test_get_lineno_unpacked_4_1_0(#[case] pc_words: usize, #[case] expected: usize) {
+        use bindings::ruby_4_1_0::{
+            iseq_insn_info_entry, rb_control_frame_t, rb_iseq_constant_body,
+        };
+        const BASE: usize = 0x1000_0000;
+        // Not a multiple of 8, so that the index table needs padding
+        const NODE_IDS_SIZE: usize = 13;
+        let entry_size = std::mem::size_of::<iseq_insn_info_entry>();
+
+        let positions: Vec<usize> = WORK_LINE_TABLE.iter().map(|e| e.0 as usize).collect();
+        let table = build_succ_index_table(59, &positions);
+        let table_offset = (8 + positions.len() * entry_size + NODE_IDS_SIZE).next_multiple_of(8);
+        let mut memory = FakeMemory::new(BASE, table_offset + table.len());
+        memory.write_u32(BASE, positions.len() as u32);
+        memory.write_u32(BASE + 4, NODE_IDS_SIZE as u32);
+        for (i, (_, line_no)) in WORK_LINE_TABLE.iter().enumerate() {
+            memory.write_u32(BASE + 8 + i * entry_size, *line_no);
+        }
+        memory.bytes[table_offset..].copy_from_slice(&table);
+
+        let mut iseq: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        iseq.iseq_encoded = 0x2000_0000 as *mut _;
+        iseq.set_iseq_size_packed(59);
+        iseq.insns_info.info = BASE as *const _;
+        let mut cfp: rb_control_frame_t = unsafe { std::mem::zeroed() };
+        cfp.pc = (0x2000_0000 + pc_words * std::mem::size_of::<usize>()) as *const _;
+
+        let lineno = ruby_version::ruby_4_1_0::get_lineno(&iseq, &cfp, &memory).unwrap();
+        assert_eq!(lineno, expected);
+    }
+
+    #[test]
+    fn test_zjit_frame_4_1_0() {
+        use bindings::ruby_4_1_0::{imemo_type_imemo_iseq, imemo_type_imemo_ment};
+        use ruby_version::ruby_4_1_0::zjit_frame;
+        const BASE: usize = 0x1000_0000;
+        const T_IMEMO: usize = 0x1a;
+        let word = std::mem::size_of::<usize>();
+        let (jit_return, jit_frame, iseq) = (BASE + 0x100, BASE + 0x200, BASE + 0x300);
+
+        let mut memory = FakeMemory::new(BASE, 0x1000);
+        memory.write_word(jit_return - word, jit_frame);
+        memory.write_word(jit_frame, 0x5678);
+        memory.write_word(jit_frame + word, iseq);
+        memory.write_word(iseq, T_IMEMO | (imemo_type_imemo_iseq as usize) << 12);
+
+        assert_eq!(zjit_frame(jit_return, &memory), Some((0x5678, iseq)));
+        assert_eq!(zjit_frame(0, &memory), None); // interpreter frame
+        assert_eq!(zjit_frame(1, &memory), None); // C frame
+        assert_eq!(zjit_frame(jit_return + 4, &memory), None); // YJIT return address
+
+        memory.write_word(iseq, T_IMEMO | (imemo_type_imemo_ment as usize) << 12);
+        assert_eq!(zjit_frame(jit_return, &memory), None);
+    }
+
+    #[test]
+    fn test_get_symbol_string_4_1_0() {
+        use bindings::ruby_4_1_0::ruby_id_types_RUBY_ID_SCOPE_SHIFT;
+        use ruby_version::ruby_4_1_0::get_symbol_string;
+        const BASE: usize = 0x1000_0000;
+        const SERIAL: usize = 512 + 3;
+        let word = std::mem::size_of::<usize>();
+        let (dir_object, dir, entries) = (BASE + 0x100, BASE + 0x200, BASE + 0x300);
+        let (bucket_object, bucket) = (BASE + 0x400, BASE + 0x500);
+
+        let mut memory = FakeMemory::new(BASE, 0x1000);
+        memory.write_u32(BASE, SERIAL as u32 + 1); // next_id
+        memory.write_word(BASE + 2 * word, dir_object); // ids
+        memory.write_word(dir_object + 4 * word, dir); // RTypedData.data
+        memory.write_word(dir, 3); // capa
+        memory.write_word(dir + word, entries);
+        memory.write_word(entries + word, bucket_object); // The third bucket is empty
+        memory.write_word(bucket_object + 4 * word, bucket);
+        // Skip the darray's size and capacity, and then three (sym, str) pairs
+        memory.write_word(bucket + (2 + 3 * 2 + 1) * word, 0x5678);
+
+        let id = |serial: usize| serial << ruby_id_types_RUBY_ID_SCOPE_SHIFT;
+        assert_eq!(
+            get_symbol_string(BASE, id(SERIAL), &memory).unwrap(),
+            0x5678
+        );
+        assert!(get_symbol_string(BASE, id(SERIAL + 1), &memory).is_err());
+        memory.write_u32(BASE, u32::MAX);
+        assert!(get_symbol_string(BASE, id(2 * 512), &memory).is_err()); // empty bucket
+        assert!(get_symbol_string(BASE, id(3 * 512), &memory).is_err()); // past the directory
     }
 
     /// Writes an imemo of `imemo_type` at `addr` whose first field after the flags is `field`

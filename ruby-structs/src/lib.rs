@@ -148,6 +148,7 @@ pub mod ruby_4_0_6;
 pub mod ruby_4_0_7;
 pub mod ruby_4_0_8;
 pub mod ruby_4_0_9;
+pub mod ruby_4_1_0;
 
 #[cfg(test)]
 mod tests {
