@@ -1370,21 +1370,18 @@ macro_rules! get_classpath(
 
             let rbasic: RBasic = source.copy_struct(klass).with_context(|| format!("couldn't copy RBasic at {:#x}", klass))?;
             if rbasic.flags & RUBY_T_MASK == RUBY_T_MODULE {
-                let real_klass = rb_class_real(rbasic.klass, source)?;
+                // Ruby uses rbasic.klass here, but that may be a singleton class, which doesn't have a
+                // name. The real class is more useful, e.g. "Refinement".
                 // https://github.com/ruby/ruby/blob/v3_4_5/variable.c#L359
+                let real_klass = rb_class_real(rbasic.klass, source)?;
                 let ext: RClass_and_rb_classext_t = source.copy_struct(real_klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", real_klass))?;
-                path_addr = if classext_classpath(&ext) != 0 {
-                    let modstr = get_ruby_string(classext_classpath(&ext), source)?;
+                path_addr = match classext_classpath(&ext) {
+                    0 => 0x0f, // Qnil
                     // Looking up the global symbol is not needed
                     // we can just compare the string value, albeit less efficient
-                    if modstr == "Module" {
-                        0x00 // QFalse
-                    } else {
-                        rb_tmp_class_path(rbasic.klass, source)?
-                    }
-                } else {
-                    rb_tmp_class_path(rbasic.klass, source)?
-                }
+                    classpath if get_ruby_string(classpath, source)? == "Module" => 0x00, // QFalse
+                    classpath => classpath,
+                };
             }
             return Ok(path_addr);
         }
@@ -1484,12 +1481,12 @@ macro_rules! get_classpath(
                         if class_mask != RUBY_T_CLASS  && class_mask != RUBY_T_MODULE {
                             if (klass & RUBY_IMMEDIATE_MASK == 0) {
                                 klass = rb_class_real(rbasic.klass, source)?;
-                                let ext: RClass_and_rb_classext_t = source.copy_struct(klass).with_context(|| format!("couldn't copy RClass_and_rb_classext_t at {:#x}", klass))?;
-                                let class_path = get_ruby_string(classext_classpath(&ext), source)?;
+                                let class_path = rb_class_path(klass, singleton, source)?;
+                                // Ruby uses the object's address here. We use the class's address so that
+                                // the same method on many objects doesn't become many different frames.
                                 return Ok(ClassPath {
-                                    name: format!("#<{}:{:#08x}>", class_path, klass),
-                                    singleton,
-                                    permanent: ext.classext.permanent_classpath(),
+                                    name: format!("#<{}:{:#08x}>", class_path.name, klass),
+                                    ..class_path
                                 });
                             } else {
                                 log::debug!("TODO: Immediate object case is unhandled!");
@@ -1589,6 +1586,11 @@ macro_rules! iseq_body_3_3_0(
             _local_body: Option<&rb_iseq_constant_body>,
         ) -> usize {
             body.location.base_label as usize
+        }
+
+        // Iseqs without a real path have nil in their pathobj instead
+        fn no_realpath(_body: &rb_iseq_constant_body) -> bool {
+            false
         }
     )
 );
@@ -1718,6 +1720,13 @@ macro_rules! iseq_body_4_1_0(
         ) -> usize {
             local_body.unwrap_or(body).location.label as usize
         }
+
+        /// Whether the iseq has no real path, e.g. because it came from eval. As of Ruby 4.1, its
+        /// pathobj is then a lone string, just like when the path and real path are the same.
+        /// https://github.com/ruby/ruby/blob/v4.1.0/vm_core.h#L333
+        fn no_realpath(body: &rb_iseq_constant_body) -> bool {
+            body.no_realpath()
+        }
     )
 );
 
@@ -1819,7 +1828,7 @@ macro_rules! get_stack_frame_3_3_0(
                 }
                 _ => "".to_string(),
             };
-            let paths = get_ruby_string_array(
+            let mut paths = get_ruby_string_array(
                 body.location.pathobj as usize,
                 rstring.basic.klass as usize,
                 source
@@ -1828,6 +1837,9 @@ macro_rules! get_stack_frame_3_3_0(
                 absolute: Some("FAILED".to_string()),
                 complete: false,
             });
+            if no_realpath(&body) {
+                paths.absolute = None;
+            }
 
             let label = get_ruby_string(body.location.label as usize, source)?;
             let base_label = get_ruby_string(base_label_addr(&body, local_body.as_ref()), source)?;
@@ -3007,7 +3019,7 @@ mod tests {
                 lineno: Some(67),
             },
             StackFrame {
-                name: "#<ClassD:0x7fab8a26c770>.hello".to_string(),
+                name: "#<ClassD:0x7f4c258bc770>.hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
                 lineno: Some(84),
@@ -3025,7 +3037,7 @@ mod tests {
                 lineno: None,
             },
             StackFrame {
-                name: "#<Refinement:0x7fab8a26bff0>#hello".to_string(),
+                name: "#<Refinement:0x7f4c258bbff0>#hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
                 lineno: Some(104),
@@ -3061,19 +3073,19 @@ mod tests {
                 lineno: Some(131),
             },
             StackFrame {
-                name: "#<Class:0x7fab8a26b190>.hello".to_string(),
+                name: "#<Class:0x7f4c258bb190>.hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
                 lineno: Some(146),
             },
             StackFrame {
-                name: "#<Class:0x7fab8a26afb0>#hello".to_string(),
+                name: "#<Class:0x7f4c258bafb0>#hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
                 lineno: Some(151),
             },
             StackFrame {
-                name: "#<Module:0x7fab8a26ad30>.hello".to_string(),
+                name: "#<Module:0x7f4c258bad30>.hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
                 lineno: Some(157),
@@ -3175,10 +3187,16 @@ mod tests {
                 lineno: Some(237),
             },
             StackFrame {
+                name: "#<#<Class:0x7f4c258b9bb0>:0x7f4c258b9bb0>.hello".to_string(),
+                relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
+                absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
+                lineno: Some(208),
+            },
+            StackFrame {
                 name: "Object#top_level_hello".to_string(),
                 relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(),
                 absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()),
-                lineno: Some(206),
+                lineno: Some(212),
             },
             StackFrame {
                 name: "InstanceMethod#work".to_string(),
@@ -3219,19 +3237,19 @@ mod tests {
             StackFrame { name: "ModuleD#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(67) },
             StackFrame { name: "block in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(75) },
             StackFrame { name: "block in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(77) },
-            StackFrame { name: "#<ClassD:0x7f27035d2448>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(84) },
+            StackFrame { name: "#<ClassD:0x7fbd4b0a24f8>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(84) },
             StackFrame { name: "ClassE#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(89) },
             StackFrame { name: "UnboundMethod#bind_call [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
-            StackFrame { name: "#<Refinement:0x7f27035d1d68>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(104) },
+            StackFrame { name: "#<Refinement:0x7fbd4b0a1e18>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(104) },
             StackFrame { name: "ModuleE.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(117) },
             StackFrame { name: "ClassH#method_missing".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(125) },
             StackFrame { name: "block in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(132) },
             StackFrame { name: "Integer#times".to_string(), relative_path: "<internal:numeric>".to_string(), absolute_path: None, lineno: Some(257) },
             StackFrame { name: "ClassF#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(131) },
             StackFrame { name: "block (2 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(139) },
-            StackFrame { name: "#<Class:0x7f27035df648>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(146) },
-            StackFrame { name: "#<Class:0x7f27035dee28>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(151) },
-            StackFrame { name: "#<Module:0x7f27035dece8>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(157) },
+            StackFrame { name: "#<Class:0x7fbd4b0af6f8>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(146) },
+            StackFrame { name: "#<Class:0x7fbd4b0aeed8>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(151) },
+            StackFrame { name: "#<Module:0x7fbd4b0aed98>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(157) },
             StackFrame { name: "Object#method_with_complex_parameters".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(162) },
             StackFrame { name: "block (2 levels) in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(173) },
             StackFrame { name: "ClassJ#hello_helper".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(167) },
@@ -3250,7 +3268,8 @@ mod tests {
             StackFrame { name: "block (3 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(200) },
             StackFrame { name: "Integer#times".to_string(), relative_path: "<internal:numeric>".to_string(), absolute_path: None, lineno: Some(257) },
             StackFrame { name: "block (2 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(199) },
-            StackFrame { name: "Object#top_level_hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(206) },
+            StackFrame { name: "#<#<Class:0x7fbd4b0ae1b8>:0x7fbd4b0ae1b8>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(208) },
+            StackFrame { name: "Object#top_level_hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(212) },
             StackFrame { name: "InstanceMethod#work".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(5) },
             StackFrame { name: "ModuleMethod#call_instance".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(11) },
             StackFrame { name: "Object#work_main".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(21) },
@@ -3298,6 +3317,101 @@ mod tests {
                 absolute_path: None,
                 lineno: Some(169),
             },
+        ]
+    }
+
+    fn real_stack_trace_4_1_0() -> Vec<StackFrame> {
+        vec![
+            StackFrame {
+                name: "Kernel#sleep [c function]".to_string(),
+                relative_path: "(unknown)".to_string(),
+                absolute_path: None,
+                lineno: None,
+            },
+            StackFrame {
+                name: "Object#aaa".to_string(),
+                relative_path: "ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                absolute_path: Some(
+                    "/home/runner/work/rbspy/rbspy/ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                ),
+                lineno: Some(8),
+            },
+            StackFrame {
+                name: "Object#bbb".to_string(),
+                relative_path: "ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                absolute_path: Some(
+                    "/home/runner/work/rbspy/rbspy/ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                ),
+                lineno: Some(12),
+            },
+            StackFrame {
+                name: "Object#ccc".to_string(),
+                relative_path: "ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                absolute_path: Some(
+                    "/home/runner/work/rbspy/rbspy/ci/ruby-programs/infinite_on_cpu.rb".to_string(),
+                ),
+                lineno: Some(16),
+            },
+            StackFrame {
+                name: "Kernel#loop".to_string(),
+                relative_path: "<internal:kernel>".to_string(),
+                absolute_path: None,
+                lineno: Some(159),
+            },
+        ]
+    }
+
+    fn real_complex_trace_with_classes_4_1_0() -> Vec<StackFrame> {
+        vec![
+            StackFrame { name: "Kernel#sleep [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
+            StackFrame { name: "block in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(40) },
+            StackFrame { name: "Kernel#loop".to_string(), relative_path: "<internal:kernel>".to_string(), absolute_path: None, lineno: Some(159) },
+            StackFrame { name: "ClassA#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(39) },
+            StackFrame { name: "ModuleB::ClassB#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(48) },
+            StackFrame { name: "ModuleC.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(55) },
+            StackFrame { name: "ClassWithStaticMethod.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(61) },
+            StackFrame { name: "ModuleD#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(67) },
+            StackFrame { name: "block in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(75) },
+            StackFrame { name: "block in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(77) },
+            StackFrame { name: "#<ClassD:0x7fca33bba9e0>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(84) },
+            StackFrame { name: "ClassE#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(89) },
+            StackFrame { name: "UnboundMethod#bind_call [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
+            StackFrame { name: "#<Refinement:0x7fca33bbb020>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(104) },
+            StackFrame { name: "ModuleE.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(117) },
+            StackFrame { name: "ClassH#method_missing".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(125) },
+            StackFrame { name: "block in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(132) },
+            StackFrame { name: "Integer#times".to_string(), relative_path: "<internal:numeric>".to_string(), absolute_path: None, lineno: Some(262) },
+            StackFrame { name: "ClassF#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(131) },
+            StackFrame { name: "block (2 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(139) },
+            StackFrame { name: "#<Class:0x7fca33bbb7a0>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(146) },
+            StackFrame { name: "#<Class:0x7fca33bbbc00>#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(151) },
+            StackFrame { name: "#<Module:0x7fca33bbbd40>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(157) },
+            StackFrame { name: "Object#method_with_complex_parameters".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(162) },
+            StackFrame { name: "block (2 levels) in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(173) },
+            StackFrame { name: "ClassJ#hello_helper".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(167) },
+            StackFrame { name: "block in hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(172) },
+            StackFrame { name: "ClassJ#hello_helper".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(167) },
+            StackFrame { name: "ClassJ#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(171) },
+            StackFrame { name: "<compiled>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: None, lineno: Some(181) },
+            StackFrame { name: "Kernel#eval [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
+            StackFrame { name: "ClassK#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(181) },
+            StackFrame { name: "<compiled>".to_string(), relative_path: "(eval at /home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb:187)".to_string(), absolute_path: None, lineno: Some(1) },
+            StackFrame { name: "BasicObject#instance_eval [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
+            StackFrame { name: "ClassL#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(187) },
+            StackFrame { name: "<compiled>".to_string(), relative_path: "(eval at /home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb:193)".to_string(), absolute_path: None, lineno: Some(1) },
+            StackFrame { name: "Kernel#eval [c function]".to_string(), relative_path: "(unknown)".to_string(), absolute_path: None, lineno: None },
+            StackFrame { name: "ClassM#hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(193) },
+            StackFrame { name: "block (3 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(200) },
+            StackFrame { name: "Integer#times".to_string(), relative_path: "<internal:numeric>".to_string(), absolute_path: None, lineno: Some(262) },
+            StackFrame { name: "block (2 levels) in <top (required)>".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(199) },
+            StackFrame { name: "#<#<Class:0x7fca33bbc4c0>:0x7fca33bbc4c0>.hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(208) },
+            StackFrame { name: "Object#top_level_hello".to_string(), relative_path: "/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/interesting_backtrace_helper.rb".to_string()), lineno: Some(212) },
+            StackFrame { name: "InstanceMethod#work".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(5) },
+            StackFrame { name: "ModuleMethod#call_instance".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(11) },
+            StackFrame { name: "Object#work_main".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(21) },
+            StackFrame { name: "block in <main>".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(25) },
+            StackFrame { name: "Kernel#loop".to_string(), relative_path: "<internal:kernel>".to_string(), absolute_path: None, lineno: Some(159) },
+            StackFrame { name: "<main>".to_string(), relative_path: "ci/ruby-programs/cme_complex_labels.rb".to_string(), absolute_path: Some("/home/runner/work/rbspy/rbspy/ci/ruby-programs/cme_complex_labels.rb".to_string()), lineno: Some(24) },
         ]
     }
 
@@ -5344,8 +5458,8 @@ mod tests {
     #[test]
     fn test_get_ruby_stack_trace_complex_3_3_0() {
         let source = coredump_complex_3_3_0();
-        let vm_addr = 0x7faba69f4988;
-        let global_symbols_addr = Some(0x7faba69e3c60);
+        let vm_addr = 0x7f4c41ff4988;
+        let global_symbols_addr = Some(0x7f4c41fe3c60);
         let stack_trace = ruby_version::ruby_3_3_0::get_stack_trace::<CoreDump>(
             0,
             vm_addr,
@@ -5365,8 +5479,8 @@ mod tests {
     #[test]
     fn test_get_ruby_stack_trace_complex_3_4_5() {
         let source = coredump_complex_3_4_5();
-        let vm_addr = 0x7f271feb5390;
-        let global_symbols_addr = Some(0x7f271fea3dc0);
+        let vm_addr = 0x7fbd67ab5390;
+        let global_symbols_addr = Some(0x7fbd67aa3dc0);
         let stack_trace = ruby_version::ruby_3_4_5::get_stack_trace::<CoreDump>(
             0,
             vm_addr,
@@ -5389,8 +5503,8 @@ mod tests {
     ) -> Vec<StackFrame> {
         ruby_version::ruby_3_4_5::get_stack_trace(
             0,
-            0x7f271feb5390,
-            Some(0x7f271fea3dc0),
+            0x7fbd67ab5390,
+            Some(0x7fbd67aa3dc0),
             source,
             0,
             false,
@@ -5969,6 +6083,44 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(real_stack_trace_4_0_0(), stack_trace.trace);
+    }
+
+    #[test]
+    fn test_get_ruby_stack_trace_4_1_0() {
+        let source = coredump_4_1_0();
+        let vm_addr = 0x7fe94d33ae38;
+        let global_symbols_addr = Some(0x7fe94d323110);
+        let stack_trace = ruby_version::ruby_4_1_0::get_stack_trace::<CoreDump>(
+            0,
+            vm_addr,
+            global_symbols_addr,
+            &source,
+            0,
+            false,
+            &mut Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(real_stack_trace_4_1_0(), stack_trace.trace);
+    }
+
+    #[test]
+    fn test_get_ruby_stack_trace_complex_4_1_0() {
+        let source = coredump_complex_4_1_0();
+        let vm_addr = 0x7fca4813ae38;
+        let global_symbols_addr = Some(0x7fca48123110);
+        let stack_trace = ruby_version::ruby_4_1_0::get_stack_trace::<CoreDump>(
+            0,
+            vm_addr,
+            global_symbols_addr,
+            &source,
+            0,
+            false,
+            &mut Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(real_complex_trace_with_classes_4_1_0(), stack_trace.trace);
     }
 
     #[rstest]

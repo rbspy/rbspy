@@ -1080,9 +1080,9 @@ dependencies = [
 
 [[package]]
 name = "rbspy-testdata"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa229bb6f5f69381190916cfa84914255d0ec83d4af86b8cceeecbddc5da729c"
+checksum = "7fadadca4b0076123445cdbbb83f66f52d5135a1ea9c8a5f040d87bdd2367d59"
 dependencies = [
  "anyhow",
  "flate2",
