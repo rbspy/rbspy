@@ -202,6 +202,12 @@ ClassN = Class.new do
   end
 end
 
-def top_level_hello
+$anonymous_class_object = Class.new.new
+
+def $anonymous_class_object.hello
   ClassN.new.hello
+end
+
+def top_level_hello
+  $anonymous_class_object.hello
 end
