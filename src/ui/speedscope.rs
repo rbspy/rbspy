@@ -243,4 +243,21 @@ mod tests {
         }
         Ok(())
     }
+
+    // Each process is sampled by its own thread, so traces from different processes can arrive out
+    // of order.
+    #[test]
+    fn tolerates_out_of_order_timestamps_across_processes() -> Result<()> {
+        let mut stats = Stats::new();
+        for (pid, seconds) in [(1, 10), (2, 7), (1, 12), (2, 11)] {
+            let mut stack = StackTrace::new_empty();
+            stack.pid = Some(pid);
+            stack.time = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+            stats.record(&stack)?;
+        }
+
+        assert_eq!(stats.processes[&Some(1)].weights, [0.0, 2.0]);
+        assert_eq!(stats.processes[&Some(2)].weights, [0.0, 4.0]);
+        Ok(())
+    }
 }
