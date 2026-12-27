@@ -1634,8 +1634,8 @@ macro_rules! iseq_body_4_1_0(
             }
         }
 
-        /// Copies the body of the iseq that `pc` is executing. The right layout is the one that
-        /// puts iseq_encoded just before `pc`.
+        /// Copies the body of the iseq that `pc` is executing. The right layout is normally the one
+        /// that puts iseq_encoded just before `pc`.
         pub(crate) fn copy_iseq_body<T: ProcessMemory>(
             addr: usize,
             pc: usize,
@@ -1657,7 +1657,25 @@ macro_rules! iseq_body_4_1_0(
                     return Ok((body, layout));
                 }
             }
+            // YJIT doesn't set pc when it pushes a frame, so it can be left over from an earlier frame.
+            // Fall back to the layout that puts a string where the label belongs.
+            for layout in [IseqBodyLayout::WithJitEntry, IseqBodyLayout::WithoutJitEntry] {
+                if let Ok(body) = copy_iseq_body_with_layout(addr, layout, source) {
+                    if is_string(body.location.label as usize, source) {
+                        return Ok((body, layout));
+                    }
+                }
+            }
             Err(crate::core::types::MemoryCopyError::Message(format!("program counter and iseq are out of sync")).into())
+        }
+
+        fn is_string<T: ProcessMemory>(addr: usize, source: &T) -> bool {
+            const RUBY_T_STRING: usize = 0x5;
+            const RUBY_T_MASK: usize = 0x1f;
+
+            addr != 0
+                && addr % std::mem::size_of::<usize>() == 0
+                && source.copy_struct::<usize>(addr).map_or(false, |flags| flags & RUBY_T_MASK == RUBY_T_STRING)
         }
 
         /// Like ISEQ_LOCAL. Bodies that have a parent are followed by a rb_iseq_parent_link.
@@ -4873,6 +4891,35 @@ mod tests {
         assert_eq!(local.location.label as usize, 0x5678);
 
         assert!(copy_iseq_body(block_addr, encoded - word, &memory).is_err());
+    }
+
+    #[rstest]
+    #[case::with_jit_entry(true)]
+    #[case::without_jit_entry(false)]
+    fn test_copy_iseq_body_with_stale_pc_4_1_0(#[case] has_jit_entry: bool) {
+        use bindings::ruby_4_1_0::rb_iseq_constant_body;
+        use ruby_version::ruby_4_1_0::copy_iseq_body;
+        const BASE: usize = 0x1000_0000;
+        const T_STRING: usize = 0x5;
+        let (addr, encoded, label, pathobj) = (BASE, BASE + 0x800, BASE + 0x900, BASE + 0xa00);
+
+        let mut memory = FakeMemory::new(BASE, 0x1000);
+        memory.write_word(label, T_STRING);
+        // The path is next to the label, and can also be a string
+        memory.write_word(pathobj, T_STRING);
+        let mut body: rb_iseq_constant_body = unsafe { std::mem::zeroed() };
+        body.iseq_encoded = encoded as *mut _;
+        body.location.label = label as _;
+        body.location.pathobj = pathobj as _;
+        body.location.first_lineno = 20;
+        body.location.node_id = 3;
+        write_iseq_body_4_1_0(&mut memory, addr, &body, has_jit_entry);
+
+        for stale_pc in [0, BASE - 0x1000] {
+            let (copied, _) = copy_iseq_body(addr, stale_pc, &memory).unwrap();
+            assert_eq!(copied.iseq_encoded as usize, encoded);
+            assert_eq!(copied.location.label as usize, label);
+        }
     }
 
     #[test]
