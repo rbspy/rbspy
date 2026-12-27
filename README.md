@@ -55,7 +55,7 @@ To use rbspy in your Rust project, add the following to your Cargo.toml:
 
 ```toml
 [dependencies]
-rbspy = "0.8"
+rbspy = "0.57.0"
 ```
 
 **WARNING**: The rbspy crate's API is not stable yet. We will follow [semantic versioning](https://semver.org/) after rbspy reaches version 1.0.
